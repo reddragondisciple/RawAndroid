@@ -1662,8 +1662,14 @@ bool developMasterRgb(const std::vector<float>& rgbMaster, int W, int H,
             }
         }
     }
-    postProcessRgb<uint16_t>(out.rgb16.data(), outW, outH, 3, 65535, opts);
-    postProcessRgb<uint8_t>(out.rgb8.data(), outW, outH, 3, 255, opts);
+    // The gamma-space Gaussian chroma blur used for the CFA pipeline mixes
+    // RGB-drizzle local colour residuals and introduces a visible green cast
+    // in the galaxy; keep it disabled for the RGB master until a dedicated
+    // RGB chroma denoiser is implemented (saturation/masks still apply).
+    DevelopOptions rgbOpts = opts;
+    rgbOpts.chromaDenoise = 0.0;
+    postProcessRgb<uint16_t>(out.rgb16.data(), outW, outH, 3, 65535, rgbOpts);
+    postProcessRgb<uint8_t>(out.rgb8.data(), outW, outH, 3, 255, rgbOpts);
     return true;
 }
 
