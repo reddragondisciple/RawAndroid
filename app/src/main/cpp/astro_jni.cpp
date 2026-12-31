@@ -891,6 +891,52 @@ Java_ru_rawandroid_nativebridge_AstroNative_nativeDevelopToBitmap(JNIEnv* env, j
         int ow = 0, oh = 0;
         DevelopResult info;
         if (rgbMaster) {
+            // RGB drizzle master: for previews, downsample the raw RGB master
+            // first (box filter) and develop the reduced master, avoiding the
+            // full-res RGB linear buffers (~1.3 GB peak on 24 MP).
+            if (maxEdge > 0 && std::max(W, H) > maxEdge) {
+                int oriW = W, oriH = H;
+                if (flip & 4) std::swap(oriW, oriH);
+                int toW = oriW, toH = oriH;
+                const double sc = static_cast<double>(maxEdge) / static_cast<double>(std::max(oriW, oriH));
+                toW = std::max(1, static_cast<int>(std::lround(oriW * sc)));
+                toH = std::max(1, static_cast<int>(std::lround(oriH * sc)));
+                const int rw = (flip & 4) ? toH : toW;
+                const int rh = (flip & 4) ? toW : toH;
+                if (rw != W || rh != H) {
+                    std::vector<float> small(static_cast<size_t>(rw) * rh * 3);
+                    for (int y = 0; y < rh; ++y) {
+                        const int sy0 = static_cast<int>(static_cast<long long>(y) * H / rh);
+                        const int sy1 = std::max(sy0 + 1, static_cast<int>(static_cast<long long>(y + 1) * H / rh));
+                        for (int x = 0; x < rw; ++x) {
+                            const int sx0 = static_cast<int>(static_cast<long long>(x) * W / rw);
+                            const int sx1 = std::max(sx0 + 1, static_cast<int>(static_cast<long long>(x + 1) * W / rw));
+                            double sr = 0.0, sg = 0.0, sb = 0.0;
+                            int cnt = 0;
+                            for (int yy = sy0; yy < std::min(sy1, H); ++yy) {
+                                const size_t row = static_cast<size_t>(yy) * W;
+                                for (int xx = sx0; xx < std::min(sx1, W); ++xx) {
+                                    const size_t si = (row + xx) * 3;
+                                    sr += master[si + 0];
+                                    sg += master[si + 1];
+                                    sb += master[si + 2];
+                                    ++cnt;
+                                }
+                            }
+                            const size_t di = (static_cast<size_t>(y) * rw + x) * 3;
+                            if (cnt > 0) {
+                                small[di + 0] = static_cast<float>(sr / cnt);
+                                small[di + 1] = static_cast<float>(sg / cnt);
+                                small[di + 2] = static_cast<float>(sb / cnt);
+                            }
+                        }
+                    }
+                    master.swap(small);
+                    W = rw;
+                    H = rh;
+                }
+                dev.maxEdge = 0;
+            }
             DevelopResult dr;
             if (!developMasterRgb(master, W, H, preMul, rgbCam, flip, dev, dr, err)) {
                 setError(err);
