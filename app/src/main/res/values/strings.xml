@@ -179,4 +179,6 @@
     <string name="astro_saved_summary">Saved %1$d of %2$d; %3$d MB used</string>
     <string name="astro_saved_open">Open</string>
     <string name="astro_saved_delete">Delete</string>
+    <string name="astro_drizzle_pixfrac">Bayer drizzle drop shrink (pixfrac)</string>
+    <string name="astro_drizzle_note">Single group: CPU pull-drizzle to RGB master; if coverage holes >5% (few lights) automatic fallback to bicubic CFA stack.</string>
 </resources>

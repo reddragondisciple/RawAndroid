@@ -339,6 +339,22 @@ private fun AstroSetupView(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (controller.profile == "max") {
+                        Spacer(Modifier.height(4.dp))
+                        ParamSlider(
+                            label = stringResource(R.string.astro_drizzle_pixfrac),
+                            value = controller.drizzlePixfrac,
+                            valueRange = 0.5f..0.95f,
+                            valueText = String.format(Locale.US, "%.2f", controller.drizzlePixfrac),
+                            onChange = { controller.selectDrizzlePixfrac(it) },
+                            onCommit = {},
+                        )
+                        Text(
+                            text = stringResource(R.string.astro_drizzle_note),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
 
                 SectionCard(title = stringResource(R.string.astro_backend_title)) {

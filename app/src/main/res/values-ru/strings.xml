@@ -179,4 +179,6 @@
     <string name="astro_saved_summary">Сохранено %1$d из %2$d; занято %3$d МБ</string>
     <string name="astro_saved_open">Открыть</string>
     <string name="astro_saved_delete">Удалить</string>
+    <string name="astro_drizzle_pixfrac">Bayer drizzle: размер drop (pixfrac)</string>
+    <string name="astro_drizzle_note">Одна группа: CPU pull-drizzle в RGB-мастер; если дыр покрытия >5% (мало лайтов) — автоматический откат на bicubic CFA-стек.</string>
 </resources>

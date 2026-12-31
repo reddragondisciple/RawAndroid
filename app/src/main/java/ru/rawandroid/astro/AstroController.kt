@@ -39,6 +39,8 @@ class AstroController(
         private set
     var method: String by mutableStateOf("auto")
         private set
+    var drizzlePixfrac: Float by mutableStateOf(0.8f)
+        private set
     var backendInfo: String by mutableStateOf("")
         private set
 
@@ -156,6 +158,7 @@ class AstroController(
         refreshBackendInfo()
     }
     fun selectMethod(value: String) { method = value }
+    fun selectDrizzlePixfrac(value: Float) { drizzlePixfrac = value.coerceIn(0.5f, 0.95f) }
 
     fun toggleGroup(id: Int) {
         val next = selectedGroupIds.toMutableSet()
@@ -198,6 +201,7 @@ class AstroController(
             .put("profile", profile)
             .put("backend", backend)
             .put("method", method)
+            .put("drizzlePixfrac", drizzlePixfrac.toDouble())
             .put("groups", JSONArray(orderedGroups))
             .put("pauseMs", if (thermal >= PowerManager.THERMAL_STATUS_MODERATE) 20 else 0)
         val payload = JSONObject()
