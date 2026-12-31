@@ -1531,6 +1531,63 @@ bool developMasterRgb(const std::vector<float>& rgbMaster, int W, int H,
             linB[i] = static_cast<float>(rgbCam[2][0] * r + rgbCam[2][1] * g + rgbCam[2][2] * b);
         }
     }
+    // Dedicated linear-space RGB chroma denoise: blur Cb/Cr around linear
+    // luminance (Y preserved exactly) so the gamma-space chroma blur that
+    // caused a green cast in RGB drizzle is not needed.
+    if (opts.chromaDenoise > 1e-6) {
+        const double sigma = 2.5 * std::clamp(opts.chromaDenoise, 0.0, 1.0);
+        const int rad = std::max(1, static_cast<int>(std::ceil(3.0 * sigma)));
+        std::vector<float> k(2 * rad + 1);
+        double ksum = 0.0;
+        for (int i = -rad; i <= rad; ++i) {
+            const double v = std::exp(-0.5 * (i * i) / (sigma * sigma));
+            k[i + rad] = static_cast<float>(v);
+            ksum += v;
+        }
+        for (float& v : k) v = static_cast<float>(v / ksum);
+        std::vector<float> Y(N), tmp(N);
+        for (size_t i = 0; i < N; ++i) {
+            const float y = 0.2126f * linR[i] + 0.7152f * linG[i] + 0.0722f * linB[i];
+            Y[i] = y;
+            linR[i] -= y; // Cr
+            linB[i] -= y; // Cb
+        }
+        auto blurPlane = [&](std::vector<float>& p) {
+            for (int y = 0; y < H; ++y) {
+                const float* row = p.data() + static_cast<size_t>(y) * W;
+                float* out = tmp.data() + static_cast<size_t>(y) * W;
+                for (int x = 0; x < W; ++x) {
+                    double sum = 0.0;
+                    for (int d = -rad; d <= rad; ++d)
+                        sum += k[d + rad] * row[std::clamp(x + d, 0, W - 1)];
+                    out[x] = static_cast<float>(sum);
+                }
+            }
+            for (int y = 0; y < H; ++y) {
+                float* out = p.data() + static_cast<size_t>(y) * W;
+                for (int x = 0; x < W; ++x) {
+                    double sum = 0.0;
+                    for (int d = -rad; d <= rad; ++d) {
+                        const int yy = std::clamp(y + d, 0, H - 1);
+                        sum += k[d + rad] * tmp[static_cast<size_t>(yy) * W + x];
+                    }
+                    out[x] = static_cast<float>(sum);
+                }
+            }
+        };
+        blurPlane(linR);
+        blurPlane(linB);
+        for (size_t i = 0; i < N; ++i) {
+            const float y = Y[i];
+            const float r = y + linR[i];
+            const float b = y + linB[i];
+            const float g = (y - 0.2126f * r - 0.0722f * b) / 0.7152f;
+            linR[i] = r;
+            linG[i] = g;
+            linB[i] = b;
+        }
+    }
+
     double skyMed[3] = {0.0, 0.0, 0.0};
     if (opts.wb == "neutral") {
         std::vector<float> rv, gv, bv;
