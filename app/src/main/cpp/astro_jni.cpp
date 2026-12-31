@@ -472,6 +472,7 @@ bool runPipeline(const Session& session, const json& opts, const std::string& ou
         if (useDrizzle) {
             DrizzleParams dp;
             dp.pixfrac = opts.value("drizzlePixfrac", 0.8);
+            dp.sigmaClip = opts.value("drizzleSigma", 2.5);
             dp.cancel = &g_cancel;
             if (!stackFramesDrizzleCpu(g.frames, W, H, cfa, dp, drizzleOut, se)) {
                 setError(se);
@@ -559,7 +560,8 @@ bool runPipeline(const Session& session, const json& opts, const std::string& ou
     if (useDrizzle) {
         masterFileName = "master_rgb.f32";
         masterType = "rgb";
-        drizzleJson = {{"pixfrac", opts.value("drizzlePixfrac", 0.8)}, {"scale", 1.0},
+        drizzleJson = {{"pixfrac", opts.value("drizzlePixfrac", 0.8)},
+                       {"sigma_clip", opts.value("drizzleSigma", 2.5)}, {"scale", 1.0},
                        {"holes_r", drizzleOut.stats.holeFractionR}, {"holes_g", drizzleOut.stats.holeFractionG},
                        {"holes_b", drizzleOut.stats.holeFractionB},
                        {"mean_weight_r", drizzleOut.stats.meanWeightR},

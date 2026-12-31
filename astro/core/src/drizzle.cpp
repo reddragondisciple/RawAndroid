@@ -106,16 +106,19 @@ bool stackFramesDrizzleCpu(const std::vector<StackFrame>& frames, int canvasW, i
     if (nThreads <= 0) nThreads = 1;
     nThreads = std::min(nThreads, 12);
     nThreads = std::min(nThreads, canvasH);
-    const int stripH = std::clamp(params.stripHeight, 4, 64);
+    const int stripH = std::clamp(params.stripHeight, 4, 32);
     const float invNorm = 1.0f / kNormScale;
     const double minWeight = 0.01;
     std::atomic<long long> holesR{0}, holesG{0}, holesB{0};
     std::vector<std::array<double, 3>> weightSums(nThreads, {0.0, 0.0, 0.0});
 
     auto worker = [&](int tid, int yBegin, int yEnd) {
-        std::vector<float> sR(static_cast<size_t>(stripH) * canvasW), sG(sR.size()), sB(sR.size());
-        std::vector<float> wR(sR.size()), wG(sR.size()), wB(sR.size());
+        const size_t cap = static_cast<size_t>(stripH) * canvasW;
+        std::vector<float> sR(cap), sG(cap), sB(cap), wR(cap), wG(cap), wB(cap);
+        std::vector<float> qR(cap), qG(cap), qB(cap);
+        std::vector<float> muR(cap), muG(cap), muB(cap), thR(cap), thG(cap), thB(cap);
         double wsumR = 0.0, wsumG = 0.0, wsumB = 0.0;
+        const bool doClip = params.sigmaClip > 1e-6;
         WarpLocal wl;
         for (int ys = yBegin; ys < yEnd; ys += stripH) {
             if (params.cancel && params.cancel->load()) return;
@@ -127,62 +130,125 @@ bool stackFramesDrizzleCpu(const std::vector<StackFrame>& frames, int canvasW, i
             std::fill(wR.begin(), wR.begin() + sn, 0.0f);
             std::fill(wG.begin(), wG.begin() + sn, 0.0f);
             std::fill(wB.begin(), wB.begin() + sn, 0.0f);
-
-            for (int f = 0; f < nFrames; ++f) {
-                const StackFrame& sf = frames[f];
-                wl.init(sf.warp);
-                const int fw = sf.frameWidth, fh = sf.frameHeight;
-                const uint16_t* src = maps[f].data();
+            if (doClip) {
+                std::fill(qR.begin(), qR.begin() + sn, 0.0f);
+                std::fill(qG.begin(), qG.begin() + sn, 0.0f);
+                std::fill(qB.begin(), qB.begin() + sn, 0.0f);
+            }
+            auto scan = [&](int phase) {
+                for (int f = 0; f < nFrames; ++f) {
+                    const StackFrame& sf = frames[f];
+                    wl.init(sf.warp);
+                    const int fw = sf.frameWidth, fh = sf.frameHeight;
+                    const uint16_t* src = maps[f].data();
+                    for (int r = 0; r < rows; ++r) {
+                        const int cy = ys + r;
+                        const size_t rowOff = static_cast<size_t>(r) * canvasW;
+                        for (int x = 0; x < canvasW; ++x) {
+                            double sx, sy, i00, i01, i10, i11;
+                            wl.eval(static_cast<double>(x), static_cast<double>(cy), sx, sy, i00, i01, i10, i11);
+                            if (!(sx == sx) || !(sy == sy)) continue;
+                            const double u = static_cast<double>(x), v = static_cast<double>(cy);
+                            const size_t idx = rowOff + x;
+                            auto deposit = [&](int ch, int px, int py) {
+                                const int i = nearestParity(sx, px);
+                                const int j = nearestParity(sy, py);
+                                if (static_cast<unsigned>(i) >= static_cast<unsigned>(fw) ||
+                                    static_cast<unsigned>(j) >= static_cast<unsigned>(fh)) return;
+                                const uint16_t raw = src[static_cast<size_t>(j) * fw + i];
+                                if (raw == kInvalidU16) return;
+                                const double ddx = static_cast<double>(i) - sx;
+                                const double ddy = static_cast<double>(j) - sy;
+                                const double U = u + i00 * ddx + i01 * ddy;
+                                const double V = v + i10 * ddx + i11 * ddy;
+                                const double ox = std::min(u + 0.5, U + hw) - std::max(u - 0.5, U - hw);
+                                if (ox <= 0.0) return;
+                                const double oy = std::min(v + 0.5, V + hw) - std::max(v - 0.5, V - hw);
+                                if (oy <= 0.0) return;
+                                const float wgt = static_cast<float>(ox * oy);
+                                const float val = static_cast<float>(raw) * invNorm;
+                                if (phase == 0) {
+                                    if (ch == 0) { sR[idx] += wgt * val; wR[idx] += wgt; qR[idx] += wgt * val * val; }
+                                    else if (ch == 1) { sG[idx] += wgt * val; wG[idx] += wgt; qG[idx] += wgt * val * val; }
+                                    else { sB[idx] += wgt * val; wB[idx] += wgt; qB[idx] += wgt * val * val; }
+                                } else {
+                                    if (ch == 0) {
+                                        if (thR[idx] > 0.0f && std::fabs(val - muR[idx]) > thR[idx]) return;
+                                        sR[idx] += wgt * val; wR[idx] += wgt;
+                                    } else if (ch == 1) {
+                                        if (thG[idx] > 0.0f && std::fabs(val - muG[idx]) > thG[idx]) return;
+                                        sG[idx] += wgt * val; wG[idx] += wgt;
+                                    } else {
+                                        if (thB[idx] > 0.0f && std::fabs(val - muB[idx]) > thB[idx]) return;
+                                        sB[idx] += wgt * val; wB[idx] += wgt;
+                                    }
+                                }
+                            };
+                            deposit(0, rx, ry);
+                            deposit(1, g1x, g1y);
+                            deposit(1, g2x, g2y);
+                            deposit(2, bx, by);
+                        }
+                    }
+                }
+            };
+            scan(0);
+            if (doClip) {
+                const double kappa = params.sigmaClip;
+                for (size_t idx = 0; idx < sn; ++idx) {
+                    auto prep = [&](int ch, float& sVal, float& wVal, float& qVal,
+                                    float& mu, float& th, double& totalW, std::atomic<long long>& holes) {
+                        const float wv = wVal;
+                        totalW += wv;
+                        if (wv > static_cast<float>(minWeight)) {
+                            const float m = sVal / wv;
+                            const float var = std::max(0.0f, qVal / wv - m * m);
+                            mu = m;
+                            th = static_cast<float>(kappa * std::sqrt(var));
+                        } else {
+                            mu = std::numeric_limits<float>::quiet_NaN();
+                            th = 0.0f;
+                            holes.fetch_add(1, std::memory_order_relaxed);
+                        }
+                        sVal = 0.0f;
+                        wVal = 0.0f;
+                    };
+                    prep(0, sR[idx], wR[idx], qR[idx], muR[idx], thR[idx], wsumR, holesR);
+                    prep(1, sG[idx], wG[idx], qG[idx], muG[idx], thG[idx], wsumG, holesG);
+                    prep(2, sB[idx], wB[idx], qB[idx], muB[idx], thB[idx], wsumB, holesB);
+                }
+                scan(1);
                 for (int r = 0; r < rows; ++r) {
                     const int cy = ys + r;
                     const size_t rowOff = static_cast<size_t>(r) * canvasW;
+                    const size_t outBase = static_cast<size_t>(cy) * canvasW * 3;
                     for (int x = 0; x < canvasW; ++x) {
-                        double sx, sy, i00, i01, i10, i11;
-                        wl.eval(static_cast<double>(x), static_cast<double>(cy), sx, sy, i00, i01, i10, i11);
-                        if (!(sx == sx) || !(sy == sy)) continue;
-                        const double u = static_cast<double>(x), v = static_cast<double>(cy);
                         const size_t idx = rowOff + x;
-                        auto deposit = [&](int ch, int px, int py) {
-                            const int i = nearestParity(sx, px);
-                            const int j = nearestParity(sy, py);
-                            if (static_cast<unsigned>(i) >= static_cast<unsigned>(fw) ||
-                                static_cast<unsigned>(j) >= static_cast<unsigned>(fh)) return;
-                            const uint16_t raw = src[static_cast<size_t>(j) * fw + i];
-                            if (raw == kInvalidU16) return;
-                            const double ddx = static_cast<double>(i) - sx;
-                            const double ddy = static_cast<double>(j) - sy;
-                            const double U = u + i00 * ddx + i01 * ddy;
-                            const double V = v + i10 * ddx + i11 * ddy;
-                            const double ox = std::min(u + 0.5, U + hw) - std::max(u - 0.5, U - hw);
-                            if (ox <= 0.0) return;
-                            const double oy = std::min(v + 0.5, V + hw) - std::max(v - 0.5, V - hw);
-                            if (oy <= 0.0) return;
-                            const float wgt = static_cast<float>(ox * oy);
-                            const float val = static_cast<float>(raw) * invNorm;
-                            if (ch == 0) { sR[idx] += wgt * val; wR[idx] += wgt; }
-                            else if (ch == 1) { sG[idx] += wgt * val; wG[idx] += wgt; }
-                            else { sB[idx] += wgt * val; wB[idx] += wgt; }
+                        const size_t oi = outBase + static_cast<size_t>(x) * 3;
+                        auto finish = [&](const std::vector<float>& s, const std::vector<float>& w,
+                                          const std::vector<float>& mu, int c) {
+                            if (w[idx] > static_cast<float>(minWeight)) out.rgb[oi + c] = s[idx] / w[idx];
+                            else if (mu[idx] == mu[idx]) out.rgb[oi + c] = mu[idx];
                         };
-                        deposit(0, rx, ry);
-                        deposit(1, g1x, g1y);
-                        deposit(1, g2x, g2y);
-                        deposit(2, bx, by);
+                        finish(sR, wR, muR, 0);
+                        finish(sG, wG, muG, 1);
+                        finish(sB, wB, muB, 2);
                     }
                 }
-            }
-            // Normalize this strip.
-            for (int r = 0; r < rows; ++r) {
-                const int cy = ys + r;
-                const size_t rowOff = static_cast<size_t>(r) * canvasW;
-                const size_t outBase = static_cast<size_t>(cy) * canvasW * 3;
-                for (int x = 0; x < canvasW; ++x) {
-                    const size_t idx = rowOff + x;
-                    const size_t oi = outBase + static_cast<size_t>(x) * 3;
-                    const float wr = wR[idx], wg = wG[idx], wb = wB[idx];
-                    wsumR += wr; wsumG += wg; wsumB += wb;
-                    if (wr > minWeight) out.rgb[oi + 0] = sR[idx] / wr; else { holesR.fetch_add(1, std::memory_order_relaxed); }
-                    if (wg > minWeight) out.rgb[oi + 1] = sG[idx] / wg; else { holesG.fetch_add(1, std::memory_order_relaxed); }
-                    if (wb > minWeight) out.rgb[oi + 2] = sB[idx] / wb; else { holesB.fetch_add(1, std::memory_order_relaxed); }
+            } else {
+                for (int r = 0; r < rows; ++r) {
+                    const int cy = ys + r;
+                    const size_t rowOff = static_cast<size_t>(r) * canvasW;
+                    const size_t outBase = static_cast<size_t>(cy) * canvasW * 3;
+                    for (int x = 0; x < canvasW; ++x) {
+                        const size_t idx = rowOff + x;
+                        const size_t oi = outBase + static_cast<size_t>(x) * 3;
+                        const float wr = wR[idx], wg = wG[idx], wb = wB[idx];
+                        wsumR += wr; wsumG += wg; wsumB += wb;
+                        if (wr > minWeight) out.rgb[oi + 0] = sR[idx] / wr; else holesR.fetch_add(1, std::memory_order_relaxed);
+                        if (wg > minWeight) out.rgb[oi + 1] = sG[idx] / wg; else holesG.fetch_add(1, std::memory_order_relaxed);
+                        if (wb > minWeight) out.rgb[oi + 2] = sB[idx] / wb; else holesB.fetch_add(1, std::memory_order_relaxed);
+                    }
                 }
             }
         }

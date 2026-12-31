@@ -349,6 +349,14 @@ private fun AstroSetupView(
                             onChange = { controller.selectDrizzlePixfrac(it) },
                             onCommit = {},
                         )
+                        ParamSlider(
+                            label = stringResource(R.string.astro_drizzle_sigma),
+                            value = controller.drizzleSigma,
+                            valueRange = 0f..5f,
+                            valueText = String.format(Locale.US, "%.1f", controller.drizzleSigma),
+                            onChange = { controller.selectDrizzleSigma(it) },
+                            onCommit = {},
+                        )
                         Text(
                             text = stringResource(R.string.astro_drizzle_note),
                             style = MaterialTheme.typography.labelSmall,

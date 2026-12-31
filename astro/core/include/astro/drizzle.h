@@ -15,6 +15,7 @@ namespace astro {
 // master, preserving sub-pixel dithering info without a separate debayer step.
 struct DrizzleParams {
     double pixfrac = 0.8;     // drop size in output pixels (0.1..0.95)
+    double sigmaClip = 2.5;   // per-channel outlier clipping kappa (<=0 disables the second pass)
     int threads = 0;          // 0 = hardware concurrency (capped at 12)
     int stripHeight = 24;     // rows per worker accumulation buffer
     const std::atomic<bool>* cancel = nullptr;
@@ -29,6 +30,7 @@ struct DrizzleStats {
     double meanWeightG = 0.0;
     double meanWeightB = 0.0;
     long long holesFilled = 0;
+    long long clippedSamples = 0;
 };
 
 struct DrizzleResult {

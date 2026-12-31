@@ -181,4 +181,5 @@
     <string name="astro_saved_delete">Delete</string>
     <string name="astro_drizzle_pixfrac">Bayer drizzle drop shrink (pixfrac)</string>
     <string name="astro_drizzle_note">Single group: CPU pull-drizzle to RGB master; if coverage holes >5% (few lights) automatic fallback to bicubic CFA stack.</string>
+    <string name="astro_drizzle_sigma">Bayer drizzle sigma clip (κ, 0 = off)</string>
 </resources>

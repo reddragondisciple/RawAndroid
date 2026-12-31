@@ -66,6 +66,7 @@ void printUsage() {
         "         --keep-cache                   keep calibrated frames in <out>/cache\n"
         "         --drizzle                      stack as Bayer drizzle RGB master (CPU pull drizzle, scale 1x)\n"
         "         --drizzle-pixfrac <0.1..0.95>  drizzle drop shrink (default 0.8)\n"
+        "         --drizzle-sigma <k>            drizzle sigma-clipping kappa (default 2.5, 0 = off)\n"
         "  develop <master.json> --out <file.tif> [--preview <file.ppm>]\n"
         "         --wb camera|neutral|none       (default neutral)\n"
         "         --stretch auto|asinh|linear|mtf|ghs (default auto = Asinh)\n"
@@ -237,6 +238,7 @@ struct StackCliOptions {
     bool drizzle = false;
     bool drizzleSet = false;
     double drizzlePixfrac = 0.8;
+    double drizzleSigma = 2.5;
     // Explicit-option tracking so profiles only fill unspecified values.
     bool limitSet = false, methodSet = false, kappaSet = false, iterationsSet = false;
     bool registerSet = false, backendSet = false, maxEdgeSet = false;
@@ -477,6 +479,7 @@ int doStack(const StackCliOptions& o) {
     if (useDrizzle) {
         DrizzleParams dp;
         dp.pixfrac = o.drizzlePixfrac;
+        dp.sigmaClip = o.drizzleSigma;
         dp.threads = o.stack.threads;
         dp.cancel = o.stack.cancel;
         lastPct = -1;
@@ -516,7 +519,7 @@ int doStack(const StackCliOptions& o) {
     }
     const double stackSec = secondsSince(t0);
     if (useDrizzle) {
-        std::cout << "drizzle: " << W << "x" << H << ", pixfrac " << o.drizzlePixfrac
+        std::cout << "drizzle: " << W << "x" << H << ", pixfrac " << o.drizzlePixfrac << " kappa " << o.drizzleSigma
                   << ", holes R/G/B " << (100.0 * dr.stats.holeFractionR) << "%/"
                   << (100.0 * dr.stats.holeFractionG) << "%/" << (100.0 * dr.stats.holeFractionB)
                   << "%, mean weights " << dr.stats.meanWeightR << "/" << dr.stats.meanWeightG
@@ -548,7 +551,7 @@ int doStack(const StackCliOptions& o) {
     meta["master_file"] = useDrizzle ? "master_rgb.f32" : "master.f32";
     meta["master_type"] = useDrizzle ? "rgb" : "cfa";
     if (useDrizzle) {
-        meta["drizzle"] = {{"pixfrac", o.drizzlePixfrac}, {"scale", 1.0},
+        meta["drizzle"] = {{"pixfrac", o.drizzlePixfrac}, {"sigma_clip", o.drizzleSigma}, {"scale", 1.0},
                            {"holes_r", dr.stats.holeFractionR}, {"holes_g", dr.stats.holeFractionG},
                            {"holes_b", dr.stats.holeFractionB},
                            {"mean_weight_r", dr.stats.meanWeightR},
@@ -1027,6 +1030,7 @@ int cmdStack(const std::vector<std::string>& args) {
         else if (a == "--keep-cache") o.keepCache = true;
         else if (a == "--drizzle") { o.drizzle = true; o.drizzleSet = true; }
         else if (a == "--drizzle-pixfrac") { double v; if (!parseDouble(need("--drizzle-pixfrac"), v)) return 2; o.drizzlePixfrac = v; }
+        else if (a == "--drizzle-sigma") { double v; if (!parseDouble(need("--drizzle-sigma"), v)) return 2; o.drizzleSigma = v; }
         else if (a == "--quiet") o.quiet = true;
         else if (a.rfind("--", 0) != 0 && o.manifest.empty()) o.manifest = a;
         else { std::cerr << "unknown argument: " << a << "\n"; return 2; }
@@ -1224,6 +1228,7 @@ int cmdRun(const std::vector<std::string>& args) {
         else if (a == "--keep-cache") so.keepCache = true;
         else if (a == "--drizzle") { so.drizzle = true; so.drizzleSet = true; }
         else if (a == "--drizzle-pixfrac") { double v; if (!parseDouble(need("--drizzle-pixfrac"), v)) return 2; so.drizzlePixfrac = v; }
+        else if (a == "--drizzle-sigma") { double v; if (!parseDouble(need("--drizzle-sigma"), v)) return 2; so.drizzleSigma = v; }
         else if (a == "--wb") dopt.dev.wb = need("--wb");
         else if (a == "--stretch") dopt.dev.stretch = need("--stretch");
         else if (a == "--asinh") { double v; if (!parseDouble(need("--asinh"), v)) return 2; dopt.dev.asinhK = v; }
