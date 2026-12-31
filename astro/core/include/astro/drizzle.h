@@ -15,6 +15,7 @@ namespace astro {
 // master, preserving sub-pixel dithering info without a separate debayer step.
 struct DrizzleParams {
     double pixfrac = 0.8;     // drop size in output pixels (0.1..0.95)
+    int scale = 1;            // 1 = native canvas resolution, 2 = 2x super-resolution
     double sigmaClip = 2.5;   // per-channel outlier clipping kappa (<=0 disables the second pass)
     int threads = 0;          // 0 = hardware concurrency (capped at 12)
     int stripHeight = 24;     // rows per worker accumulation buffer
@@ -51,5 +52,20 @@ bool stackFramesDrizzleCpu(const std::vector<StackFrame>& frames, int canvasW, i
                            const CfaPattern& cfa, const DrizzleParams& params,
                            DrizzleResult& out, std::string& err,
                            const std::function<void(const DrizzleProgress&)>& progress = {});
+
+// Normalizes GPU/CPU accumulation planes (sums and weights per channel) into
+// a finished RGB drizzle result, fills holes and computes statistics.
+void finalizeDrizzlePlanes(int outW, int outH, const float* sumR, const float* sumG, const float* sumB,
+                           const float* wR, const float* wG, const float* wB, DrizzleResult& out);
+
+// Optional GPU backends (fall back to CPU when unavailable).
+bool stackFramesDrizzleVulkan(const std::vector<StackFrame>& frames, int canvasW, int canvasH,
+                              const CfaPattern& cfa, const DrizzleParams& params,
+                              DrizzleResult& out, std::string& err,
+                              const std::function<void(const DrizzleProgress&)>& progress = {});
+bool stackFramesDrizzleGles(const std::vector<StackFrame>& frames, int canvasW, int canvasH,
+                            const CfaPattern& cfa, const DrizzleParams& params,
+                            DrizzleResult& out, std::string& err,
+                            const std::function<void(const DrizzleProgress&)>& progress = {});
 
 }  // namespace astro

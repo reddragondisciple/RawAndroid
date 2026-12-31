@@ -835,6 +835,7 @@ void postProcessRgb(T* data, int W, int H, int channels, T maxValue, const Devel
     const bool showMasks = opts.showMasks;
     const bool useFine = sharp > 1e-6 || starAmt > 1e-6 || showMasks;
     const bool doDetail = sharp > 1e-6 || wide > 1e-6 || local > 1e-6;
+    const int kscale = std::clamp(opts.kernelScale, 1, 4);
     if ((!doDetail && !useFine && lumaDn <= 1e-6 && chromaAmt <= 1e-6 &&
          std::fabs(sat - 1.0) <= 1e-6 && !showMasks) ||
         W < 8 || H < 8)
@@ -845,7 +846,7 @@ void postProcessRgb(T* data, int W, int H, int channels, T maxValue, const Devel
     // Coarse galaxy mask: per 16x16 block a robust low percentile (30%) of
     // luminance rejects stars while capturing diffuse galaxy/nebula light.
     // Sky is the median block value; the smooth mask is bilinearly sampled.
-    const int kBlock = 16;
+    const int kBlock = 16 * kscale;
     const int gridNX = (W + kBlock - 1) / kBlock;
     const int gridNY = (H + kBlock - 1) / kBlock;
     std::vector<float> maskGrid(static_cast<size_t>(gridNX) * gridNY);
@@ -859,9 +860,10 @@ void postProcessRgb(T* data, int W, int H, int channels, T maxValue, const Devel
             for (int bx = 0; bx < gridNX; ++bx) {
                 const int x0 = bx * kBlock, x1 = std::min(W, x0 + kBlock);
                 vals.clear();
-                for (int yy = y0; yy < y1; yy += 2) {
+                const int sstep = 2 * kscale;
+                for (int yy = y0; yy < y1; yy += sstep) {
                     const T* row = data + static_cast<size_t>(yy) * W * channels;
-                    for (int xx = x0; xx < x1; xx += 2) {
+                    for (int xx = x0; xx < x1; xx += sstep) {
                         const T* p = row + xx * channels;
                         const double R = p[0] * invMax, G = p[1] * invMax, B = p[2] * invMax;
                         vals.push_back(static_cast<float>(0.299 * R + 0.587 * G + 0.114 * B));
@@ -903,9 +905,9 @@ void postProcessRgb(T* data, int W, int H, int channels, T maxValue, const Devel
         maskGrid.swap(smooth);
     }
 
-    const int rBil = 4;       // 9x9 bilateral window
-    const double bilSpace = 4.0, bilRange = 0.141;
-    const int rFine = 3, rWide = 8, rLocalBox = 16;
+    const int rBil = 4 * kscale; // (8+1)^2 default bilateral window
+    const double bilSpace = 4.0 * kscale, bilRange = 0.141;
+    const int rFine = 3 * kscale, rWide = 8 * kscale, rLocalBox = 16 * kscale;
     auto gaussKernel = [](double sigma, int& radius) {
         radius = std::max(1, static_cast<int>(std::ceil(3.0 * sigma)));
         std::vector<float> k(2 * radius + 1);
@@ -920,7 +922,7 @@ void postProcessRgb(T* data, int W, int H, int channels, T maxValue, const Devel
     };
     int rChroma = 0;
     std::vector<float> kChroma;
-    if (chromaAmt > 0.0) kChroma = gaussKernel(5.0 * chromaAmt, rChroma);
+    if (chromaAmt > 0.0) kChroma = gaussKernel(5.0 * chromaAmt * kscale, rChroma);
 
     // Horizontal helpers with clamped edges.
     auto hboxRow = [W](const float* in, float* out, int rad) {
@@ -966,16 +968,16 @@ void postProcessRgb(T* data, int W, int H, int channels, T maxValue, const Devel
     };
 
     // Bilateral weights.
-    double bilSpaceW[9][9];
+    const int bilN = 2 * rBil + 1;
+    std::vector<double> bilSpaceW(static_cast<size_t>(bilN) * bilN);
     double spSum = 0.0;
     for (int dy = -rBil; dy <= rBil; ++dy)
         for (int dx = -rBil; dx <= rBil; ++dx) {
             const double v = std::exp(-(dx * dx + dy * dy) / (2.0 * bilSpace * bilSpace));
-            bilSpaceW[dy + rBil][dx + rBil] = v;
+            bilSpaceW[static_cast<size_t>(dy + rBil) * bilN + (dx + rBil)] = v;
             spSum += v;
         }
-    for (int dy = 0; dy < 9; ++dy)
-        for (int dx = 0; dx < 9; ++dx) bilSpaceW[dy][dx] /= spSum;
+    for (double& v : bilSpaceW) v /= spSum;
     constexpr int kRangeLutN = 512;
     constexpr double kRangeLutScale = 1024.0; // |dY| in [0, 0.5]
     float rangeLut[kRangeLutN];
@@ -1012,8 +1014,8 @@ void postProcessRgb(T* data, int W, int H, int channels, T maxValue, const Devel
         for (float& v : k) v = static_cast<float>(v / sum);
         return k;
     };
-    const std::vector<float> kF = fixedKernel(1.0, rFine);
-    const std::vector<float> kW = fixedKernel(2.5, rWide);
+    const std::vector<float> kF = fixedKernel(1.0 * kscale, rFine);
+    const std::vector<float> kW = fixedKernel(2.5 * kscale, rWide);
 
     auto loadRaw = [&](int r) {
         const int slot = r % ringSize;
@@ -1074,7 +1076,7 @@ void postProcessRgb(T* data, int W, int H, int channels, T maxValue, const Devel
                 const int rr = std::clamp(r + dy, 0, H - 1);
                 const float* qrow = Yraw.data() + static_cast<size_t>(rr % ringSize) * W;
                 for (int dx = -rBil; dx <= rBil; ++dx) {
-                    const float w0 = static_cast<float>(bilSpaceW[dy + rBil][dx + rBil]);
+                    const float w0 = static_cast<float>(bilSpaceW[static_cast<size_t>(dy + rBil) * bilN + (dx + rBil)]);
                     const int x0 = std::max(0, -dx), x1 = std::min(W, W - dx);
                     if (x0 > 0) {
                         const float yq = qrow[0];
@@ -1535,7 +1537,8 @@ bool developMasterRgb(const std::vector<float>& rgbMaster, int W, int H,
     // luminance (Y preserved exactly) so the gamma-space chroma blur that
     // caused a green cast in RGB drizzle is not needed.
     if (opts.chromaDenoise > 1e-6) {
-        const double sigma = 2.5 * std::clamp(opts.chromaDenoise, 0.0, 1.0);
+        const double sigma = 2.5 * std::clamp(opts.chromaDenoise, 0.0, 1.0) *
+                             std::clamp(opts.kernelScale, 1, 4);
         const int rad = std::max(1, static_cast<int>(std::ceil(3.0 * sigma)));
         std::vector<float> k(2 * rad + 1);
         double ksum = 0.0;
@@ -1924,6 +1927,318 @@ bool developStreamImpl(const std::vector<float>& master, int W, int H, const Cfa
     return true;
 }
 
+
+// Shared streaming RGB drizzle develop: raw linear rows are produced on the
+// fly (background subtraction, WB, highlight recovery, colour matrix) and the
+// linear chroma Gaussian runs over a sliding window of horizontally blurred
+// chroma rows, avoiding full-frame linear planes.
+template <bool WANT16>
+bool developStreamRgbImpl(const std::vector<float>& rgbMaster, int W, int H,
+                          const float preMul[4], const float rgbCam[3][4], int flip,
+                          const DevelopOptions& opts, std::vector<uint8_t>* out8,
+                          std::vector<uint16_t>* out16, int& outW, int& outH,
+                          DevelopResult& info, std::string& err) {
+    info = DevelopResult{};
+    const size_t N = static_cast<size_t>(W) * H;
+    if (W <= 0 || H <= 0 || rgbMaster.size() != N * 3) {
+        err = "invalid RGB master buffer";
+        return false;
+    }
+    // White balance gains per RGB channel (same policy as developMasterRgb).
+    double gain[3] = {1.0, 1.0, 1.0};
+    if (opts.wb == "camera") {
+        if (preMul[1] > 1e-6f) {
+            gain[0] = preMul[0] / preMul[1];
+            gain[2] = preMul[2] / preMul[1];
+        }
+    } else if (opts.wb == "neutral") {
+        std::vector<float> vals[3];
+        for (size_t i = 0; i < N; i += 17) {
+            for (int c = 0; c < 3; ++c) {
+                const float v = rgbMaster[i * 3 + c];
+                if (std::isnan(v) || v <= 0.0002f || v > 0.5f) continue;
+                vals[c].push_back(v);
+            }
+        }
+        if (!vals[0].empty() && !vals[1].empty() && !vals[2].empty()) {
+            const double medR = percentile(vals[0], 0.5);
+            const double medG = percentile(vals[1], 0.5);
+            const double medB = percentile(vals[2], 0.5);
+            if (medR > 1e-7 && medG > 1e-7 && medB > 1e-7) {
+                gain[0] = std::clamp(medG / medR, 0.1, 10.0);
+                gain[2] = std::clamp(medG / medB, 0.1, 10.0);
+                if (preMul[1] > 1e-6f) {
+                    const double camR = preMul[0] / preMul[1];
+                    const double camB = preMul[2] / preMul[1];
+                    constexpr double kWbDaylight = 0.35;
+                    if (gain[0] < 8.0 && gain[2] < 8.0 && camR > 0.1 && camB > 0.1) {
+                        gain[0] = std::pow(gain[0], 1.0 - kWbDaylight) * std::pow(camR, kWbDaylight);
+                        gain[2] = std::pow(gain[2], 1.0 - kWbDaylight) * std::pow(camB, kWbDaylight);
+                    }
+                }
+            }
+        }
+    }
+    const BackgroundModel bgModel = opts.removeGradient ? fitBackgroundRgb(rgbMaster.data(), W, H) : BackgroundModel{};
+    info.wbGains[0] = gain[0];
+    info.wbGains[1] = 1.0;
+    info.wbGains[2] = gain[2];
+
+    const int kscale = std::clamp(opts.kernelScale, 1, 4);
+    const double chromaAmt = std::clamp(opts.chromaDenoise, 0.0, 1.0);
+    const bool doChroma = chromaAmt > 1e-6;
+    int cRad = 0;
+    std::vector<float> cK;
+    if (doChroma) {
+        const double sigma = 2.5 * chromaAmt * kscale;
+        cRad = std::max(1, static_cast<int>(std::ceil(3.0 * sigma)));
+        cK.resize(2 * cRad + 1);
+        double ksum = 0.0;
+        for (int i = -cRad; i <= cRad; ++i) {
+            const double v = std::exp(-0.5 * (i * i) / (sigma * sigma));
+            cK[i + cRad] = static_cast<float>(v);
+            ksum += v;
+        }
+        for (float& v : cK) v = static_cast<float>(v / ksum);
+    }
+
+    // Raw linear row: background removal, white balance, highlight recovery
+    // and colour matrix (identical to developMasterRgb).
+    auto makeLinRow = [&](int sy, float* outR, float* outG, float* outB) {
+        const float* src = rgbMaster.data() + static_cast<size_t>(sy) * W * 3;
+        for (int x = 0; x < W; ++x) {
+            const float rawR = src[x * 3 + 0];
+            const float rawG = src[x * 3 + 1];
+            const float rawB = src[x * 3 + 2];
+            double r = rawR, g = rawG, b = rawB;
+            if (bgModel.valid) {
+                r -= bgModel.eval(x, sy, 0);
+                g -= bgModel.eval(x, sy, 1);
+                b -= bgModel.eval(x, sy, 2);
+            }
+            r *= gain[0];
+            g *= gain[1];
+            b *= gain[2];
+            const double maxRaw = std::max(static_cast<double>(rawR),
+                                           std::max(static_cast<double>(rawG), static_cast<double>(rawB)));
+            const double t = std::clamp((maxRaw - 0.925) / (0.985 - 0.925), 0.0, 1.0);
+            if (t > 0.0) {
+                const double Y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                const double sm = t * t * (3.0 - 2.0 * t);
+                r += sm * (Y - r);
+                g += sm * (Y - g);
+                b += sm * (Y - b);
+            }
+            outR[x] = static_cast<float>(rgbCam[0][0] * r + rgbCam[0][1] * g + rgbCam[0][2] * b);
+            outG[x] = static_cast<float>(rgbCam[1][0] * r + rgbCam[1][1] * g + rgbCam[1][2] * b);
+            outB[x] = static_cast<float>(rgbCam[2][0] * r + rgbCam[2][1] * g + rgbCam[2][2] * b);
+        }
+    };
+
+    const int ringN = doChroma ? (2 * cRad + 1) : 1;
+    std::vector<float> ringY(static_cast<size_t>(ringN) * W), ringCr(static_cast<size_t>(ringN) * W),
+        ringCb(static_cast<size_t>(ringN) * W);
+    std::vector<float> tmpR(W), tmpG(W), tmpB(W), rawCr(W), rawCb(W);
+    std::vector<float> rowR(W), rowG(W), rowB(W);
+    int loadedMax = -1;
+    auto loadChromaRow = [&](int y) {
+        makeLinRow(y, tmpR.data(), tmpG.data(), tmpB.data());
+        const size_t base = static_cast<size_t>(y % ringN) * W;
+        float* yp = ringY.data() + base;
+        float* crp = ringCr.data() + base;
+        float* cbp = ringCb.data() + base;
+        for (int x = 0; x < W; ++x) {
+            const float yv = 0.2126f * tmpR[x] + 0.7152f * tmpG[x] + 0.0722f * tmpB[x];
+            yp[x] = yv;
+            rawCr[x] = tmpR[x] - yv;
+            rawCb[x] = tmpB[x] - yv;
+        }
+        for (int x = 0; x < W; ++x) {
+            double cr = 0.0, cb = 0.0;
+            for (int d = -cRad; d <= cRad; ++d) {
+                const int xx = std::clamp(x + d, 0, W - 1);
+                const float w = cK[d + cRad];
+                cr += w * rawCr[xx];
+                cb += w * rawCb[xx];
+            }
+            crp[x] = static_cast<float>(cr);
+            cbp[x] = static_cast<float>(cb);
+        }
+    };
+    auto getRow = [&](int r) {
+        if (!doChroma) {
+            makeLinRow(r, rowR.data(), rowG.data(), rowB.data());
+            return;
+        }
+        const int lim = std::min(H - 1, r + cRad);
+        while (loadedMax < lim) {
+            ++loadedMax;
+            loadChromaRow(loadedMax);
+        }
+        const size_t yBase = static_cast<size_t>(r % ringN) * W;
+        for (int x = 0; x < W; ++x) {
+            double cr = 0.0, cb = 0.0;
+            for (int s = -cRad; s <= cRad; ++s) {
+                const int rr = std::clamp(r + s, 0, H - 1);
+                const size_t rb = static_cast<size_t>(rr % ringN) * W;
+                const float w = cK[s + cRad];
+                cr += w * ringCr[rb + x];
+                cb += w * ringCb[rb + x];
+            }
+            const float yv = ringY[yBase + x];
+            const float rv = yv + static_cast<float>(cr);
+            const float bv = yv + static_cast<float>(cb);
+            const float gv = (yv - 0.2126f * rv - 0.0722f * bv) / 0.7152f;
+            rowR[x] = rv;
+            rowG[x] = gv;
+            rowB[x] = bv;
+        }
+    };
+
+    // Pass A: background neutralization samples (post linear chroma denoise).
+    std::vector<float> samples;
+    samples.reserve((N / 11 + 16) * 3);
+    for (int r = 0; r < H; ++r) {
+        getRow(r);
+        const size_t rowStart = static_cast<size_t>(r) * W;
+        for (size_t x = (11 - (rowStart % 11)) % 11; x < static_cast<size_t>(W); x += 11) {
+            const float rr = rowR[x], gg = rowG[x], bb = rowB[x];
+            if (std::isnan(rr) || std::isnan(gg) || std::isnan(bb)) continue;
+            samples.push_back(rr);
+            samples.push_back(gg);
+            samples.push_back(bb);
+        }
+    }
+    double skyMed[3] = {0.0, 0.0, 0.0};
+    const bool subtractSky = opts.wb == "neutral" && !samples.empty();
+    if (subtractSky) {
+        for (int c = 0; c < 3; ++c) {
+            std::vector<float> v;
+            v.reserve(samples.size() / 3);
+            for (size_t k = c; k < samples.size(); k += 3) v.push_back(samples[k]);
+            skyMed[c] = percentile(v, 0.5);
+        }
+    }
+    // Auto levels on luminance samples (after neutralization, same iteration
+    // and predicate as developMasterRgb).
+    std::vector<float> lums;
+    lums.reserve(samples.size() / 3);
+    for (size_t k = 0; k + 2 < samples.size(); k += 3) {
+        float rr = samples[k], gg = samples[k + 1], bb = samples[k + 2];
+        if (opts.wb == "neutral") {
+            rr -= static_cast<float>(skyMed[0]);
+            gg -= static_cast<float>(skyMed[1]);
+            bb -= static_cast<float>(skyMed[2]);
+        }
+        const float l = 0.2126f * rr + 0.7152f * gg + 0.0722f * bb;
+        if (l > 0.0f || opts.removeGradient || opts.wb == "neutral") lums.push_back(l);
+    }
+    samples.clear();
+    samples.shrink_to_fit();
+    if (lums.empty()) {
+        err = "empty RGB master image";
+        return false;
+    }
+    double black = opts.blackPoint, white = opts.whitePoint;
+    if (black < 0.0 || white < 0.0) {
+        std::vector<float> tmp = lums;
+        const double med = percentile(tmp, 0.5);
+        std::vector<float> dev(lums.size());
+        for (size_t i = 0; i < lums.size(); ++i) dev[i] = static_cast<float>(std::fabs(lums[i] - med));
+        const double mad = percentile(dev, 0.5);
+        const double sigma = 1.4826 * mad;
+        tmp = lums;
+        const double hi = percentile(tmp, 0.9995);
+        info.autoMedian = med;
+        info.autoSigma = sigma;
+        if (black < 0.0) black = med - 0.8 * sigma;
+        if (white < 0.0) white = std::max(hi, black + 1e-6);
+    }
+    lums.clear();
+    lums.shrink_to_fit();
+    if (white <= black) white = black + 1e-6;
+    const double asinhK = std::max(0.1, opts.asinhK);
+    const double invRange = 1.0 / (white - black);
+    const bool useAsinh = (opts.stretch == "auto" || opts.stretch == "asinh");
+    const bool useMtf = (opts.stretch == "mtf");
+    const bool useGhs = (opts.stretch == "ghs");
+    const double asinhNorm = useAsinh ? 1.0 / std::asinh(asinhK) : 1.0;
+    const double mtfM = std::clamp(opts.mtfMidtone, 0.02, 0.95);
+    GhsTransform ghs;
+    if (useGhs) ghs.init(opts.ghsD, opts.ghsB, opts.ghsSp, opts.ghsLp, opts.ghsHp);
+
+    int oriW = W, oriH = H;
+    if (flip & 4) std::swap(oriW, oriH);
+    outW = oriW;
+    outH = oriH;
+    info.width = outW;
+    info.height = outH;
+    info.blackPoint = black;
+    info.whitePoint = white;
+    info.asinhK = asinhK;
+    if constexpr (WANT16) out16->resize(static_cast<size_t>(outW) * outH * 3);
+    else out8->assign(static_cast<size_t>(outW) * outH * 4, 255);
+
+    // Pass B: encode into the oriented output buffer.
+    loadedMax = -1;
+    const bool doSubtract = opts.wb == "neutral" && subtractSky;
+    for (int sy = 0; sy < H; ++sy) {
+        getRow(sy);
+        for (int sx = 0; sx < W; ++sx) {
+            float rf = rowR[sx], gf = rowG[sx], bf = rowB[sx];
+            if (doSubtract) {
+                rf -= static_cast<float>(skyMed[0]);
+                gf -= static_cast<float>(skyMed[1]);
+                bf -= static_cast<float>(skyMed[2]);
+            }
+            int a = (flip & 1) ? (W - 1 - sx) : sx;
+            int b = (flip & 2) ? (H - 1 - sy) : sy;
+            int ox, oy;
+            if (flip & 4) { ox = b; oy = a; } else { ox = a; oy = b; }
+            const size_t idx = static_cast<size_t>(oy) * outW + ox;
+            const double src[3] = {rf, gf, bf};
+            if constexpr (WANT16) {
+                uint16_t* d = &(*out16)[idx * 3];
+                for (int c = 0; c < 3; ++c) {
+                    double x = src[c];
+                    if (std::isnan(x)) x = black;
+                    x = (x - black) * invRange;
+                    x = std::clamp(x, 0.0, 1.0);
+                    if (useAsinh) x = std::asinh(asinhK * x) * asinhNorm;
+                    else if (useMtf) x = std::clamp(((mtfM - 1.0) * x) / ((2.0 * mtfM - 1.0) * x - mtfM), 0.0, 1.0);
+                    else if (useGhs) x = ghs.apply(x);
+                    const float sv = srgbEncode(x);
+                    d[c] = static_cast<uint16_t>(std::lround(sv * 65535.0f));
+                }
+            } else {
+                uint8_t* d = &(*out8)[idx * 4];
+                for (int c = 0; c < 3; ++c) {
+                    double x = src[c];
+                    if (std::isnan(x)) x = black;
+                    x = (x - black) * invRange;
+                    x = std::clamp(x, 0.0, 1.0);
+                    if (useAsinh) x = std::asinh(asinhK * x) * asinhNorm;
+                    else if (useMtf) x = std::clamp(((mtfM - 1.0) * x) / ((2.0 * mtfM - 1.0) * x - mtfM), 0.0, 1.0);
+                    else if (useGhs) x = ghs.apply(x);
+                    const float sv = srgbEncode(x);
+                    d[c] = static_cast<uint8_t>(std::lround(sv * 255.0f));
+                }
+                d[3] = 255;
+            }
+        }
+    }
+    // Gamma-space chroma blur is disabled for RGB drizzle masters (the linear
+    // chroma denoise above replaced it), matching developMasterRgb.
+    DevelopOptions ppOpts = opts;
+    ppOpts.chromaDenoise = 0.0;
+    if constexpr (WANT16) {
+        postProcessRgb<uint16_t>(out16->data(), outW, outH, 3, 65535, ppOpts);
+    } else {
+        postProcessRgb<uint8_t>(out8->data(), outW, outH, 4, 255, ppOpts);
+    }
+    return true;
+}
+
 }  // namespace
 
 bool developMasterToRgba8(const std::vector<float>& master, int W, int H, const CfaPattern& cfa,
@@ -1940,6 +2255,54 @@ bool developMasterToRgb16(const std::vector<float>& master, int W, int H, const 
                           DevelopResult& info, std::string& err) {
     return developStreamImpl<true>(master, W, H, cfa, preMul, rgbCam, flip, opts, nullptr, &rgb16,
                                    outW, outH, info, err);
+}
+
+bool developMasterRgbToRgba8(const std::vector<float>& rgbMaster, int W, int H,
+                             const float preMul[4], const float rgbCam[3][4], int flip,
+                             const DevelopOptions& opts, std::vector<uint8_t>& rgba,
+                             int& outW, int& outH, DevelopResult& info, std::string& err) {
+    int oriW = W, oriH = H;
+    if (flip & 4) std::swap(oriW, oriH);
+    if (opts.maxEdge > 0 && std::max(oriW, oriH) > opts.maxEdge) {
+        DevelopResult full;
+        if (!developMasterRgb(rgbMaster, W, H, preMul, rgbCam, flip, opts, full, err)) return false;
+        outW = full.width;
+        outH = full.height;
+        rgba.resize(static_cast<size_t>(outW) * outH * 4);
+        for (size_t i = 0; i < static_cast<size_t>(outW) * outH; ++i) {
+            rgba[i * 4 + 0] = full.rgb8[i * 3 + 0];
+            rgba[i * 4 + 1] = full.rgb8[i * 3 + 1];
+            rgba[i * 4 + 2] = full.rgb8[i * 3 + 2];
+            rgba[i * 4 + 3] = 255;
+        }
+        full.rgb8.clear();
+        full.rgb16.clear();
+        info = std::move(full);
+        return true;
+    }
+    return developStreamRgbImpl<false>(rgbMaster, W, H, preMul, rgbCam, flip, opts, &rgba, nullptr,
+                                       outW, outH, info, err);
+}
+
+bool developMasterRgbToRgb16(const std::vector<float>& rgbMaster, int W, int H,
+                             const float preMul[4], const float rgbCam[3][4], int flip,
+                             const DevelopOptions& opts, std::vector<uint16_t>& rgb16,
+                             int& outW, int& outH, DevelopResult& info, std::string& err) {
+    int oriW = W, oriH = H;
+    if (flip & 4) std::swap(oriW, oriH);
+    if (opts.maxEdge > 0 && std::max(oriW, oriH) > opts.maxEdge) {
+        DevelopResult full;
+        if (!developMasterRgb(rgbMaster, W, H, preMul, rgbCam, flip, opts, full, err)) return false;
+        outW = full.width;
+        outH = full.height;
+        rgb16 = std::move(full.rgb16);
+        full.rgb8.clear();
+        info = std::move(full);
+        info.rgb16.clear();
+        return true;
+    }
+    return developStreamRgbImpl<true>(rgbMaster, W, H, preMul, rgbCam, flip, opts, nullptr, &rgb16,
+                                      outW, outH, info, err);
 }
 
 }  // namespace astro

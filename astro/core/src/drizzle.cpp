@@ -81,6 +81,9 @@ bool stackFramesDrizzleCpu(const std::vector<StackFrame>& frames, int canvasW, i
     if (canvasW <= 0 || canvasH <= 0) { err = "invalid canvas size"; return false; }
     const double pixfrac = std::clamp(params.pixfrac, 0.1, 0.95);
     const double hw = 0.5 * pixfrac;
+    const int scale = (params.scale >= 2) ? 2 : 1;
+    const int outW = canvasW * scale, outH = canvasH * scale;
+    const double halfOut = 0.5 / static_cast<double>(scale);
 
     int rx = 0, ry = 0, bx = 0, by = 0, g1x = 0, g1y = 0, g2x = 0, g2y = 0;
     if (!cfa.parityForChannel(kRed, rx, ry) || !cfa.parityForChannel(kBlue, bx, by) ||
@@ -96,24 +99,25 @@ bool stackFramesDrizzleCpu(const std::vector<StackFrame>& frames, int canvasW, i
         if (!maps[f].open(frames[f].calibratedPath, count, err)) return false;
     }
 
-    const size_t N = static_cast<size_t>(canvasW) * canvasH;
-    out.width = canvasW;
-    out.height = canvasH;
+    const size_t N = static_cast<size_t>(outW) * outH;
+    out.width = outW;
+    out.height = outH;
     out.rgb.assign(N * 3, std::numeric_limits<float>::quiet_NaN());
     out.stats.frames = nFrames;
 
     int nThreads = params.threads > 0 ? params.threads : static_cast<int>(std::thread::hardware_concurrency());
     if (nThreads <= 0) nThreads = 1;
     nThreads = std::min(nThreads, 12);
-    nThreads = std::min(nThreads, canvasH);
+    nThreads = std::min(nThreads, outH);
     const int stripH = std::clamp(params.stripHeight, 4, 32);
+    const int rowStride = outW;
     const float invNorm = 1.0f / kNormScale;
     const double minWeight = 0.01;
     std::atomic<long long> holesR{0}, holesG{0}, holesB{0};
     std::vector<std::array<double, 3>> weightSums(nThreads, {0.0, 0.0, 0.0});
 
     auto worker = [&](int tid, int yBegin, int yEnd) {
-        const size_t cap = static_cast<size_t>(stripH) * canvasW;
+        const size_t cap = static_cast<size_t>(stripH) * rowStride;
         std::vector<float> sR(cap), sG(cap), sB(cap), wR(cap), wG(cap), wB(cap);
         std::vector<float> qR(cap), qG(cap), qB(cap);
         std::vector<float> muR(cap), muG(cap), muB(cap), thR(cap), thG(cap), thB(cap);
@@ -123,7 +127,7 @@ bool stackFramesDrizzleCpu(const std::vector<StackFrame>& frames, int canvasW, i
         for (int ys = yBegin; ys < yEnd; ys += stripH) {
             if (params.cancel && params.cancel->load()) return;
             const int rows = std::min(stripH, yEnd - ys);
-            const size_t sn = static_cast<size_t>(rows) * canvasW;
+            const size_t sn = static_cast<size_t>(rows) * rowStride;
             std::fill(sR.begin(), sR.begin() + sn, 0.0f);
             std::fill(sG.begin(), sG.begin() + sn, 0.0f);
             std::fill(sB.begin(), sB.begin() + sn, 0.0f);
@@ -143,12 +147,13 @@ bool stackFramesDrizzleCpu(const std::vector<StackFrame>& frames, int canvasW, i
                     const uint16_t* src = maps[f].data();
                     for (int r = 0; r < rows; ++r) {
                         const int cy = ys + r;
-                        const size_t rowOff = static_cast<size_t>(r) * canvasW;
-                        for (int x = 0; x < canvasW; ++x) {
+                        const double v = (static_cast<double>(cy) + 0.5) / scale - 0.5;
+                        const size_t rowOff = static_cast<size_t>(r) * rowStride;
+                        for (int x = 0; x < outW; ++x) {
+                            const double u = (static_cast<double>(x) + 0.5) / scale - 0.5;
                             double sx, sy, i00, i01, i10, i11;
-                            wl.eval(static_cast<double>(x), static_cast<double>(cy), sx, sy, i00, i01, i10, i11);
+                            wl.eval(u, v, sx, sy, i00, i01, i10, i11);
                             if (!(sx == sx) || !(sy == sy)) continue;
-                            const double u = static_cast<double>(x), v = static_cast<double>(cy);
                             const size_t idx = rowOff + x;
                             auto deposit = [&](int ch, int px, int py) {
                                 const int i = nearestParity(sx, px);
@@ -161,9 +166,9 @@ bool stackFramesDrizzleCpu(const std::vector<StackFrame>& frames, int canvasW, i
                                 const double ddy = static_cast<double>(j) - sy;
                                 const double U = u + i00 * ddx + i01 * ddy;
                                 const double V = v + i10 * ddx + i11 * ddy;
-                                const double ox = std::min(u + 0.5, U + hw) - std::max(u - 0.5, U - hw);
+                                const double ox = std::min(u + halfOut, U + hw) - std::max(u - halfOut, U - hw);
                                 if (ox <= 0.0) return;
-                                const double oy = std::min(v + 0.5, V + hw) - std::max(v - 0.5, V - hw);
+                                const double oy = std::min(v + halfOut, V + hw) - std::max(v - halfOut, V - hw);
                                 if (oy <= 0.0) return;
                                 const float wgt = static_cast<float>(ox * oy);
                                 const float val = static_cast<float>(raw) * invNorm;
@@ -220,9 +225,9 @@ bool stackFramesDrizzleCpu(const std::vector<StackFrame>& frames, int canvasW, i
                 scan(1);
                 for (int r = 0; r < rows; ++r) {
                     const int cy = ys + r;
-                    const size_t rowOff = static_cast<size_t>(r) * canvasW;
-                    const size_t outBase = static_cast<size_t>(cy) * canvasW * 3;
-                    for (int x = 0; x < canvasW; ++x) {
+                    const size_t rowOff = static_cast<size_t>(r) * rowStride;
+                    const size_t outBase = static_cast<size_t>(cy) * outW * 3;
+                    for (int x = 0; x < outW; ++x) {
                         const size_t idx = rowOff + x;
                         const size_t oi = outBase + static_cast<size_t>(x) * 3;
                         auto finish = [&](const std::vector<float>& s, const std::vector<float>& w,
@@ -238,9 +243,9 @@ bool stackFramesDrizzleCpu(const std::vector<StackFrame>& frames, int canvasW, i
             } else {
                 for (int r = 0; r < rows; ++r) {
                     const int cy = ys + r;
-                    const size_t rowOff = static_cast<size_t>(r) * canvasW;
-                    const size_t outBase = static_cast<size_t>(cy) * canvasW * 3;
-                    for (int x = 0; x < canvasW; ++x) {
+                    const size_t rowOff = static_cast<size_t>(r) * rowStride;
+                    const size_t outBase = static_cast<size_t>(cy) * outW * 3;
+                    for (int x = 0; x < outW; ++x) {
                         const size_t idx = rowOff + x;
                         const size_t oi = outBase + static_cast<size_t>(x) * 3;
                         const float wr = wR[idx], wg = wG[idx], wb = wB[idx];
@@ -256,10 +261,10 @@ bool stackFramesDrizzleCpu(const std::vector<StackFrame>& frames, int canvasW, i
     };
 
     std::vector<std::thread> threads;
-    const int per = (canvasH + nThreads - 1) / nThreads;
+    const int per = (outH + nThreads - 1) / nThreads;
     for (int t = 0; t < nThreads; ++t) {
         const int yb = t * per;
-        const int ye = std::min(canvasH, yb + per);
+        const int ye = std::min(outH, yb + per);
         if (yb >= ye) break;
         threads.emplace_back(worker, t, yb, ye);
     }
@@ -284,17 +289,17 @@ bool stackFramesDrizzleCpu(const std::vector<StackFrame>& frames, int canvasW, i
     if (hR + hG + hB > 0) {
         for (int iter = 0; iter < 400; ++iter) {
             long long remaining = 0, filledThis = 0;
-            for (int y = 0; y < canvasH; ++y) {
-                const int y0 = std::max(0, y - 1), y1 = std::min(canvasH - 1, y + 1);
-                for (int x = 0; x < canvasW; ++x) {
-                    const int x0 = std::max(0, x - 1), x1 = std::min(canvasW - 1, x + 1);
-                    const size_t oi = (static_cast<size_t>(y) * canvasW + x) * 3;
+            for (int y = 0; y < outH; ++y) {
+                const int y0 = std::max(0, y - 1), y1 = std::min(outH - 1, y + 1);
+                for (int x = 0; x < outW; ++x) {
+                    const int x0 = std::max(0, x - 1), x1 = std::min(outW - 1, x + 1);
+                    const size_t oi = (static_cast<size_t>(y) * outW + x) * 3;
                     for (int c = 0; c < 3; ++c) {
                         const float v = out.rgb[oi + c];
                         if (v == v) continue; // finite
                         double sum = 0.0; int cnt = 0;
                         for (int yy = y0; yy <= y1; ++yy) {
-                            const size_t rbase = static_cast<size_t>(yy) * canvasW * 3;
+                            const size_t rbase = static_cast<size_t>(yy) * outW * 3;
                             for (int xx = x0; xx <= x1; ++xx) {
                                 if (xx == x && yy == y) continue;
                                 const float q = out.rgb[rbase + static_cast<size_t>(xx) * 3 + c];
@@ -315,6 +320,61 @@ bool stackFramesDrizzleCpu(const std::vector<StackFrame>& frames, int canvasW, i
     }
     (void)progress;
     return true;
+}
+
+
+void finalizeDrizzlePlanes(int outW, int outH, const float* sumR, const float* sumG, const float* sumB,
+                           const float* wR, const float* wG, const float* wB, DrizzleResult& out) {
+    const size_t N = static_cast<size_t>(outW) * outH;
+    out.width = outW;
+    out.height = outH;
+    out.rgb.assign(N * 3, std::numeric_limits<float>::quiet_NaN());
+    const double minWeight = 0.01;
+    long long hR = 0, hG = 0, hB = 0;
+    double wsR = 0.0, wsG = 0.0, wsB = 0.0;
+    for (size_t i = 0; i < N; ++i) {
+        const float wr = wR[i], wg = wG[i], wb = wB[i];
+        wsR += wr; wsG += wg; wsB += wb;
+        if (wr > minWeight) out.rgb[i * 3 + 0] = sumR[i] / wr; else ++hR;
+        if (wg > minWeight) out.rgb[i * 3 + 1] = sumG[i] / wg; else ++hG;
+        if (wb > minWeight) out.rgb[i * 3 + 2] = sumB[i] / wb; else ++hB;
+    }
+    out.stats.holeFractionR = static_cast<double>(hR) / static_cast<double>(N);
+    out.stats.holeFractionG = static_cast<double>(hG) / static_cast<double>(N);
+    out.stats.holeFractionB = static_cast<double>(hB) / static_cast<double>(N);
+    out.stats.meanWeightR = wsR / static_cast<double>(N);
+    out.stats.meanWeightG = wsG / static_cast<double>(N);
+    out.stats.meanWeightB = wsB / static_cast<double>(N);
+    if (hR + hG + hB > 0) {
+        for (int iter = 0; iter < 400; ++iter) {
+            long long remaining = 0, filledThis = 0;
+            for (int y = 0; y < outH; ++y) {
+                const int y0 = std::max(0, y - 1), y1 = std::min(outH - 1, y + 1);
+                for (int x = 0; x < outW; ++x) {
+                    const int x0 = std::max(0, x - 1), x1 = std::min(outW - 1, x + 1);
+                    const size_t oi = (static_cast<size_t>(y) * outW + x) * 3;
+                    for (int c = 0; c < 3; ++c) {
+                        const float v = out.rgb[oi + c];
+                        if (v == v) continue;
+                        double sum = 0.0; int cnt = 0;
+                        for (int yy = y0; yy <= y1; ++yy) {
+                            const size_t rbase = static_cast<size_t>(yy) * outW * 3;
+                            for (int xx = x0; xx <= x1; ++xx) {
+                                if (xx == x && yy == y) continue;
+                                const float q = out.rgb[rbase + static_cast<size_t>(xx) * 3 + c];
+                                if (q == q) { sum += q; ++cnt; }
+                            }
+                        }
+                        if (cnt > 0) { out.rgb[oi + c] = static_cast<float>(sum / cnt); ++filledThis; }
+                        else ++remaining;
+                    }
+                }
+            }
+            if (remaining == 0 || filledThis == 0) break;
+        }
+        out.stats.holesFilled = hR + hG + hB;
+        for (float& v : out.rgb) if (v != v) v = 0.0f;
+    }
 }
 
 }  // namespace astro

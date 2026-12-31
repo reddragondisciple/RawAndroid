@@ -67,6 +67,8 @@ void printUsage() {
         "         --drizzle                      stack as Bayer drizzle RGB master (CPU pull drizzle, scale 1x)\n"
         "         --drizzle-pixfrac <0.1..0.95>  drizzle drop shrink (default 0.8)\n"
         "         --drizzle-sigma <k>            drizzle sigma-clipping kappa (default 2.5, 0 = off)\n"
+        "         --drizzle-scale <1|2>          drizzle output scale (default 1; 2 = 2x super-resolution)\n"
+        "         --drizzle-backend cpu|vulkan|gles  drizzle compute backend (default cpu; GPU backends are weighted mean only)\n"
         "  develop <master.json> --out <file.tif> [--preview <file.ppm>]\n"
         "         --wb camera|neutral|none       (default neutral)\n"
         "         --stretch auto|asinh|linear|mtf|ghs (default auto = Asinh)\n"
@@ -239,6 +241,8 @@ struct StackCliOptions {
     bool drizzleSet = false;
     double drizzlePixfrac = 0.8;
     double drizzleSigma = 2.5;
+    int drizzleScale = 1;
+    std::string drizzleBackend = "cpu";
     // Explicit-option tracking so profiles only fill unspecified values.
     bool limitSet = false, methodSet = false, kappaSet = false, iterationsSet = false;
     bool registerSet = false, backendSet = false, maxEdgeSet = false;
@@ -480,18 +484,46 @@ int doStack(const StackCliOptions& o) {
         DrizzleParams dp;
         dp.pixfrac = o.drizzlePixfrac;
         dp.sigmaClip = o.drizzleSigma;
+        dp.scale = o.drizzleScale;
         dp.threads = o.stack.threads;
         dp.cancel = o.stack.cancel;
         lastPct = -1;
-        if (!stackFramesDrizzleCpu(framesToStack, W, H, cset.cfa, dp, dr, err,
-                                   [&](const DrizzleProgress& p) {
-                                       const int pct = p.total > 0 ? p.done * 100 / p.total : 100;
-                                       if (pct / 10 != lastPct / 10 && !o.quiet) {
-                                           lastPct = pct;
-                                           std::cerr << "  drizzling " << p.done << "/" << p.total
-                                                     << " (" << p.elapsedSec << " s)\n";
-                                       }
-                                   })) {
+        auto dzProg = [&](const DrizzleProgress& p) {
+            const int pct = p.total > 0 ? p.done * 100 / p.total : 100;
+            if (pct / 10 != lastPct / 10 && !o.quiet) {
+                lastPct = pct;
+                std::cerr << "  drizzling " << p.done << "/" << p.total << " (" << p.elapsedSec << " s)\n";
+            }
+        };
+        bool dzOk = false;
+        if (o.drizzleBackend == "gles") {
+            if (o.drizzleSigma > 1e-6) {
+                std::cerr << "drizzle: GLES backend is weighted mean only; disabling sigma clipping\n";
+                dp.sigmaClip = 0.0;
+            }
+            dzOk = stackFramesDrizzleGles(framesToStack, W, H, cset.cfa, dp, dr, err, dzProg);
+            if (!dzOk) {
+                std::cerr << "drizzle GLES failed (" << err << "); falling back to CPU\n";
+                err.clear();
+                lastPct = -1;
+                dzOk = stackFramesDrizzleCpu(framesToStack, W, H, cset.cfa, dp, dr, err, dzProg);
+            }
+        } else if (o.drizzleBackend == "vulkan") {
+            if (o.drizzleSigma > 1e-6) {
+                std::cerr << "drizzle: Vulkan backend is weighted mean only; disabling sigma clipping\n";
+                dp.sigmaClip = 0.0;
+            }
+            dzOk = stackFramesDrizzleVulkan(framesToStack, W, H, cset.cfa, dp, dr, err, dzProg);
+            if (!dzOk) {
+                std::cerr << "drizzle Vulkan failed (" << err << "); falling back to CPU\n";
+                err.clear();
+                lastPct = -1;
+                dzOk = stackFramesDrizzleCpu(framesToStack, W, H, cset.cfa, dp, dr, err, dzProg);
+            }
+        } else {
+            dzOk = stackFramesDrizzleCpu(framesToStack, W, H, cset.cfa, dp, dr, err, dzProg);
+        }
+        if (!dzOk) {
             std::cerr << "drizzle failed: " << err << "\n";
             return 1;
         }
@@ -519,11 +551,12 @@ int doStack(const StackCliOptions& o) {
     }
     const double stackSec = secondsSince(t0);
     if (useDrizzle) {
-        std::cout << "drizzle: " << W << "x" << H << ", pixfrac " << o.drizzlePixfrac << " kappa " << o.drizzleSigma
+        std::cout << "drizzle: " << dr.width << "x" << dr.height << ", pixfrac " << o.drizzlePixfrac << " kappa " << o.drizzleSigma
+                  << ", backend=" << dr.backend
                   << ", holes R/G/B " << (100.0 * dr.stats.holeFractionR) << "%/"
                   << (100.0 * dr.stats.holeFractionG) << "%/" << (100.0 * dr.stats.holeFractionB)
                   << "%, mean weights " << dr.stats.meanWeightR << "/" << dr.stats.meanWeightG
-                  << "/" << dr.stats.meanWeightB << ", " << stackSec << " s, backend=cpu-drizzle\n";
+                  << "/" << dr.stats.meanWeightB << ", " << stackSec << " s, backend=" << dr.backend << "\n";
     } else {
         size_t covered = 0;
         for (uint16_t c : sr.counts) if (c > 0) ++covered;
@@ -544,14 +577,14 @@ int doStack(const StackCliOptions& o) {
     }
     json meta;
     meta["version"] = 1;
-    meta["width"] = W;
-    meta["height"] = H;
+    meta["width"] = useDrizzle ? dr.width : W;
+    meta["height"] = useDrizzle ? dr.height : H;
     meta["cfa"] = cset.cfa.toString();
     meta["white"] = 1.0;
     meta["master_file"] = useDrizzle ? "master_rgb.f32" : "master.f32";
     meta["master_type"] = useDrizzle ? "rgb" : "cfa";
     if (useDrizzle) {
-        meta["drizzle"] = {{"pixfrac", o.drizzlePixfrac}, {"sigma_clip", o.drizzleSigma}, {"scale", 1.0},
+        meta["drizzle"] = {{"pixfrac", o.drizzlePixfrac}, {"sigma_clip", o.drizzleSigma}, {"scale", o.drizzleScale},
                            {"holes_r", dr.stats.holeFractionR}, {"holes_g", dr.stats.holeFractionG},
                            {"holes_b", dr.stats.holeFractionB},
                            {"mean_weight_r", dr.stats.meanWeightR},
@@ -575,9 +608,9 @@ int doStack(const StackCliOptions& o) {
                      {"kappa", o.stack.kappa}, {"iterations", o.stack.iterations},
                      {"frames_requested", lights.size()}, {"frames_used", framesToStack.size()},
                      {"pause_ms", o.stack.pauseMs},
-                     {"backend_requested", useDrizzle ? "cpu" : backendToString(o.stack.backend)},
-                     {"backend", useDrizzle ? "cpu-drizzle" : sr.backendUsed},
-                     {"backend_info", useDrizzle ? "CPU pull drizzle" : sr.backendInfo}};
+                     {"backend_requested", useDrizzle ? o.drizzleBackend : backendToString(o.stack.backend)},
+                     {"backend", useDrizzle ? dr.backend : sr.backendUsed},
+                     {"backend_info", useDrizzle ? (dr.backend == "vulkan-drizzle" ? "Vulkan pull drizzle (mean only)" : (dr.backend == "gles-drizzle" ? "GLES pull drizzle (mean only)" : "CPU pull drizzle")) : sr.backendInfo}};
     meta["register"] = o.registerModel;
     meta["frames"] = frameReports;
     meta["timings"] = {{"calibration_s", calibSec}, {"registration_s", regSec}, {"stacking_s", stackSec}};
@@ -1031,6 +1064,8 @@ int cmdStack(const std::vector<std::string>& args) {
         else if (a == "--drizzle") { o.drizzle = true; o.drizzleSet = true; }
         else if (a == "--drizzle-pixfrac") { double v; if (!parseDouble(need("--drizzle-pixfrac"), v)) return 2; o.drizzlePixfrac = v; }
         else if (a == "--drizzle-sigma") { double v; if (!parseDouble(need("--drizzle-sigma"), v)) return 2; o.drizzleSigma = v; }
+        else if (a == "--drizzle-scale") { int v; if (!parseInt(need("--drizzle-scale"), v)) return 2; o.drizzleScale = v; }
+        else if (a == "--drizzle-backend") o.drizzleBackend = need("--drizzle-backend");
         else if (a == "--quiet") o.quiet = true;
         else if (a.rfind("--", 0) != 0 && o.manifest.empty()) o.manifest = a;
         else { std::cerr << "unknown argument: " << a << "\n"; return 2; }
@@ -1096,11 +1131,92 @@ int doDevelop(const DevelopCliOptions& o) {
         std::cerr << err << "\n";
         return 1;
     }
+    int mW = W, mH = H;
+    DevelopOptions devOpts = o.dev;
+    bool rgbDownsampled = false;
+    if (rgbMaster && devOpts.maxEdge > 0 && std::max(mW, mH) > devOpts.maxEdge) {
+        int oriW = mW, oriH = mH;
+        if (flip & 4) std::swap(oriW, oriH);
+        const double sc = static_cast<double>(devOpts.maxEdge) / static_cast<double>(std::max(oriW, oriH));
+        const int toW = std::max(1, static_cast<int>(std::lround(oriW * sc)));
+        const int toH = std::max(1, static_cast<int>(std::lround(oriH * sc)));
+        const int rw = (flip & 4) ? toH : toW;
+        const int rh = (flip & 4) ? toW : toH;
+        if (rw != mW || rh != mH) {
+            std::vector<float> small(static_cast<size_t>(rw) * rh * 3);
+            for (int y = 0; y < rh; ++y) {
+                const int sy0 = static_cast<int>(static_cast<long long>(y) * mH / rh);
+                const int sy1 = std::max(sy0 + 1, static_cast<int>(static_cast<long long>(y + 1) * mH / rh));
+                for (int x = 0; x < rw; ++x) {
+                    const int sx0 = static_cast<int>(static_cast<long long>(x) * mW / rw);
+                    const int sx1 = std::max(sx0 + 1, static_cast<int>(static_cast<long long>(x + 1) * mW / rw));
+                    double sr = 0.0, sg = 0.0, sb = 0.0; int cnt = 0;
+                    for (int yy = sy0; yy < std::min(sy1, mH); ++yy) {
+                        const size_t row = static_cast<size_t>(yy) * mW;
+                        for (int xx = sx0; xx < std::min(sx1, mW); ++xx) {
+                            const size_t si = (row + xx) * 3;
+                            sr += master[si]; sg += master[si + 1]; sb += master[si + 2]; ++cnt;
+                        }
+                    }
+                    const size_t di = (static_cast<size_t>(y) * rw + x) * 3;
+                    if (cnt > 0) { small[di] = static_cast<float>(sr / cnt); small[di + 1] = static_cast<float>(sg / cnt); small[di + 2] = static_cast<float>(sb / cnt); }
+                }
+            }
+            master.swap(small);
+            mW = rw; mH = rh;
+            rgbDownsampled = true;
+        }
+    }
+    if (rgbMaster) {
+        devOpts.maxEdge = 0; // RGB preview/export uses streaming develop at W x H
+        const int dzScale = (meta.contains("drizzle") && meta["drizzle"].is_object())
+                                ? meta["drizzle"].value("scale", 1) : 1;
+        if (!rgbDownsampled && dzScale >= 2) devOpts.kernelScale = 2;
+    }
     auto t0 = std::chrono::steady_clock::now();
     DevelopResult res;
-    const bool devOk = rgbMaster
-        ? developMasterRgb(master, W, H, preMul, rgbCam, flip, o.dev, res, err)
-        : developMaster(master, W, H, cfa, preMul, rgbCam, flip, o.dev, res, err);
+    bool devOk = false;
+    if (rgbMaster) {
+        const bool need16 = !o.outTif.empty();
+        const bool need8 = !o.previewPpm.empty();
+        if (need16 || need8) devOk = true;
+        if (need16) {
+            std::vector<uint16_t> r16;
+            int w = 0, h = 0;
+            DevelopResult info;
+            devOk = developMasterRgbToRgb16(master, mW, mH, preMul, rgbCam, flip, devOpts, r16, w, h, info, err);
+            if (devOk) {
+                res = std::move(info);
+                res.width = w;
+                res.height = h;
+                res.rgb16 = std::move(r16);
+            }
+        }
+        if (devOk && need8) {
+            std::vector<uint8_t> rgba;
+            int w = 0, h = 0;
+            DevelopResult info;
+            devOk = developMasterRgbToRgba8(master, mW, mH, preMul, rgbCam, flip, devOpts, rgba, w, h, info, err);
+            if (devOk) {
+                if (res.width == 0) {
+                    res = std::move(info);
+                    res.width = w;
+                    res.height = h;
+                }
+                res.rgb8.resize(static_cast<size_t>(w) * h * 3);
+                for (size_t i = 0; i < static_cast<size_t>(w) * h; ++i) {
+                    res.rgb8[i * 3 + 0] = rgba[i * 4 + 0];
+                    res.rgb8[i * 3 + 1] = rgba[i * 4 + 1];
+                    res.rgb8[i * 3 + 2] = rgba[i * 4 + 2];
+                }
+            }
+        }
+        if (!need16 && !need8) {
+            devOk = developMasterRgb(master, mW, mH, preMul, rgbCam, flip, devOpts, res, err);
+        }
+    } else {
+        devOk = developMaster(master, mW, mH, cfa, preMul, rgbCam, flip, devOpts, res, err);
+    }
     if (!devOk) {
         std::cerr << "develop failed: " << err << "\n";
         return 1;
@@ -1229,6 +1345,8 @@ int cmdRun(const std::vector<std::string>& args) {
         else if (a == "--drizzle") { so.drizzle = true; so.drizzleSet = true; }
         else if (a == "--drizzle-pixfrac") { double v; if (!parseDouble(need("--drizzle-pixfrac"), v)) return 2; so.drizzlePixfrac = v; }
         else if (a == "--drizzle-sigma") { double v; if (!parseDouble(need("--drizzle-sigma"), v)) return 2; so.drizzleSigma = v; }
+        else if (a == "--drizzle-scale") { int v; if (!parseInt(need("--drizzle-scale"), v)) return 2; so.drizzleScale = v; }
+        else if (a == "--drizzle-backend") so.drizzleBackend = need("--drizzle-backend");
         else if (a == "--wb") dopt.dev.wb = need("--wb");
         else if (a == "--stretch") dopt.dev.stretch = need("--stretch");
         else if (a == "--asinh") { double v; if (!parseDouble(need("--asinh"), v)) return 2; dopt.dev.asinhK = v; }

@@ -1,4 +1,5 @@
 #include "astro/stack.h"
+#include "astro/drizzle.h"
 
 #include <algorithm>
 #include <chrono>
@@ -15,6 +16,7 @@
 #ifdef ASTRO_HAVE_VULKAN
 #include <vulkan/vulkan.h>
 #include "astro/stack_comp_spv.h"
+#include "astro/drizzle_comp_spv.h"
 
 #include <cstdio>
 #endif
@@ -40,6 +42,8 @@ struct VkStack {
     VkPipelineLayout pipeLayout = VK_NULL_HANDLE;
     VkShaderModule shader = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
+    VkShaderModule drizzleShader = VK_NULL_HANDLE;
+    VkPipeline drizzlePipeline = VK_NULL_HANDLE;
 
     struct Buffer {
         VkBuffer buffer = VK_NULL_HANDLE;
@@ -56,6 +60,7 @@ struct VkStack {
     Buffer* countBuf = nullptr;
     Buffer* meanBuf = nullptr;
     Buffer* sdBuf = nullptr;
+    Buffer* extraBuf = nullptr;
     Buffer* paramsBuf = nullptr;
 
     void destroyBuffer(Buffer& b) {
@@ -75,8 +80,10 @@ struct VkStack {
         buffers.clear();
         if (device != VK_NULL_HANDLE) {
             if (pipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, pipeline, nullptr);
+            if (drizzlePipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, drizzlePipeline, nullptr);
             if (pipeLayout != VK_NULL_HANDLE) vkDestroyPipelineLayout(device, pipeLayout, nullptr);
             if (shader != VK_NULL_HANDLE) vkDestroyShaderModule(device, shader, nullptr);
+            if (drizzleShader != VK_NULL_HANDLE) vkDestroyShaderModule(device, drizzleShader, nullptr);
             if (dsPool != VK_NULL_HANDLE) vkDestroyDescriptorPool(device, dsPool, nullptr);
             if (dsLayout != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(device, dsLayout, nullptr);
             if (cmdPool != VK_NULL_HANDLE) vkDestroyCommandPool(device, cmdPool, nullptr);
@@ -86,12 +93,14 @@ struct VkStack {
         instance = VK_NULL_HANDLE;
         device = VK_NULL_HANDLE;
         pipeline = VK_NULL_HANDLE;
+        drizzlePipeline = VK_NULL_HANDLE;
         pipeLayout = VK_NULL_HANDLE;
         shader = VK_NULL_HANDLE;
+        drizzleShader = VK_NULL_HANDLE;
         dsPool = VK_NULL_HANDLE;
         dsLayout = VK_NULL_HANDLE;
         cmdPool = VK_NULL_HANDLE;
-        frameBuf = sumBuf = sumSqBuf = countBuf = meanBuf = sdBuf = paramsBuf = nullptr;
+        frameBuf = sumBuf = sumSqBuf = countBuf = meanBuf = sdBuf = extraBuf = paramsBuf = nullptr;
     }
     ~VkStack() { shutdown(); }
 };
@@ -233,8 +242,8 @@ bool createHostBuffer(VkStack& vk, VkDeviceSize size, VkStack::Buffer& out, std:
 }
 
 bool buildStackPipeline(VkStack& vk, std::string& err) {
-    VkDescriptorSetLayoutBinding bindings[7]{};
-    for (int i = 0; i < 7; ++i) {
+    VkDescriptorSetLayoutBinding bindings[8]{};
+    for (int i = 0; i < 8; ++i) {
         bindings[i].binding = static_cast<uint32_t>(i);
         bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         bindings[i].descriptorCount = 1;
@@ -242,7 +251,7 @@ bool buildStackPipeline(VkStack& vk, std::string& err) {
     }
     VkDescriptorSetLayoutCreateInfo dslci{};
     dslci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    dslci.bindingCount = 7;
+    dslci.bindingCount = 8;
     dslci.pBindings = bindings;
     VkResult r = vkCreateDescriptorSetLayout(vk.device, &dslci, nullptr, &vk.dsLayout);
     if (r != VK_SUCCESS) {
@@ -251,7 +260,7 @@ bool buildStackPipeline(VkStack& vk, std::string& err) {
     }
     VkDescriptorPoolSize poolSize{};
     poolSize.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    poolSize.descriptorCount = 7;
+    poolSize.descriptorCount = 8;
     VkDescriptorPoolCreateInfo dpci{};
     dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     dpci.maxSets = 1;
@@ -300,6 +309,27 @@ bool buildStackPipeline(VkStack& vk, std::string& err) {
     r = vkCreateComputePipelines(vk.device, VK_NULL_HANDLE, 1, &cpci, nullptr, &vk.pipeline);
     if (r != VK_SUCCESS) {
         err = "vkCreateComputePipelines failed";
+        return false;
+    }
+    VkShaderModuleCreateInfo dsmci{};
+    dsmci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+    dsmci.codeSize = kDrizzleCompSpvSize;
+    dsmci.pCode = reinterpret_cast<const uint32_t*>(kDrizzleCompSpv);
+    r = vkCreateShaderModule(vk.device, &dsmci, nullptr, &vk.drizzleShader);
+    if (r != VK_SUCCESS) {
+        err = "vkCreateShaderModule(drizzle) failed";
+        return false;
+    }
+    VkComputePipelineCreateInfo dcpci{};
+    dcpci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+    dcpci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    dcpci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    dcpci.stage.module = vk.drizzleShader;
+    dcpci.stage.pName = "main";
+    dcpci.layout = vk.pipeLayout;
+    r = vkCreateComputePipelines(vk.device, VK_NULL_HANDLE, 1, &dcpci, nullptr, &vk.drizzlePipeline);
+    if (r != VK_SUCCESS) {
+        err = "vkCreateComputePipelines(drizzle) failed";
         return false;
     }
     return true;
@@ -400,7 +430,7 @@ bool stackFramesVulkan(const std::vector<StackFrame>& frames, int canvasW, int c
     const size_t N = static_cast<size_t>(canvasW) * canvasH;
     const VkDeviceSize bytesN = static_cast<VkDeviceSize>(N) * sizeof(float);
     // Reserve capacity so pointers into `buffers` stay valid while appending.
-    vk.buffers.reserve(7);
+    vk.buffers.reserve(8);
     auto addBuffer = [&](VkDeviceSize bytes, VkStack::Buffer*& slot) -> bool {
         vk.buffers.emplace_back();
         if (!createHostBuffer(vk, bytes, vk.buffers.back(), err)) return false;
@@ -413,6 +443,7 @@ bool stackFramesVulkan(const std::vector<StackFrame>& frames, int canvasW, int c
     if (!addBuffer(bytesN, vk.countBuf)) return false;
     if (!addBuffer(bytesN, vk.meanBuf)) return false;
     if (!addBuffer(bytesN, vk.sdBuf)) return false;
+    if (!addBuffer(bytesN, vk.extraBuf)) return false;
     if (!addBuffer(sizeof(gpu::StackParamsGpu), vk.paramsBuf)) return false;
     vk.maxFrameBytes = maxFrameBytes;
     vk.canvasPixels = N;
@@ -421,11 +452,11 @@ bool stackFramesVulkan(const std::vector<StackFrame>& frames, int canvasW, int c
 
     // Bind all seven storage buffers to the single descriptor set.
     {
-        VkDescriptorBufferInfo info[7]{};
-        VkBuffer bufs[7] = {vk.frameBuf->buffer, vk.sumBuf->buffer, vk.sumSqBuf->buffer, vk.countBuf->buffer,
-                            vk.meanBuf->buffer, vk.sdBuf->buffer, vk.paramsBuf->buffer};
-        VkWriteDescriptorSet writes[7]{};
-        for (int i = 0; i < 7; ++i) {
+        VkDescriptorBufferInfo info[8]{};
+        VkBuffer bufs[8] = {vk.frameBuf->buffer, vk.sumBuf->buffer, vk.sumSqBuf->buffer, vk.countBuf->buffer,
+                            vk.meanBuf->buffer, vk.sdBuf->buffer, vk.paramsBuf->buffer, vk.extraBuf->buffer};
+        VkWriteDescriptorSet writes[8]{};
+        for (int i = 0; i < 8; ++i) {
             info[i].buffer = bufs[i];
             info[i].offset = 0;
             info[i].range = VK_WHOLE_SIZE;
@@ -436,7 +467,7 @@ bool stackFramesVulkan(const std::vector<StackFrame>& frames, int canvasW, int c
             writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             writes[i].pBufferInfo = &info[i];
         }
-        vkUpdateDescriptorSets(vk.device, 7, writes, 0, nullptr);
+        vkUpdateDescriptorSets(vk.device, 8, writes, 0, nullptr);
     }
 
     const uint32_t gx = static_cast<uint32_t>((canvasW + gpu::kLocalSizeX - 1) / gpu::kLocalSizeX);
@@ -557,6 +588,165 @@ bool stackFramesVulkan(const std::vector<StackFrame>& frames, int canvasW, int c
     return true;
 }
 
+
+bool stackFramesDrizzleVulkan(const std::vector<StackFrame>& frames, int canvasW, int canvasH,
+                              const CfaPattern& cfa, const DrizzleParams& params,
+                              DrizzleResult& out, std::string& err,
+                              const std::function<void(const DrizzleProgress&)>& progress) {
+    out = DrizzleResult{};
+    if (frames.empty()) { err = "no frames to drizzle"; return false; }
+    const int scale = (params.scale >= 2) ? 2 : 1;
+    const int outW = canvasW * scale, outH = canvasH * scale;
+    const size_t N = static_cast<size_t>(outW) * outH;
+    const int nFrames = static_cast<int>(frames.size());
+    std::vector<MappedU16> maps(nFrames);
+    size_t maxFrameBytes = 0;
+    for (int i = 0; i < nFrames; ++i) {
+        if (!maps[i].open(frames[i].calibratedPath,
+                          static_cast<size_t>(frames[i].frameWidth) * frames[i].frameHeight, err))
+            return false;
+        maxFrameBytes = std::max(maxFrameBytes, gpu::frameByteSize(frames[i].frameWidth, frames[i].frameHeight));
+    }
+    VkStack vk;
+    if (!createInstance(vk.instance, err)) return false;
+    VkPhysicalDeviceProperties props{};
+    if (!selectPhysicalDevice(vk.instance, vk.phys, vk.queueFamily, props, err)) return false;
+    vkGetPhysicalDeviceMemoryProperties(vk.phys, &vk.memProps);
+    {
+        float prio = 1.0f;
+        VkDeviceQueueCreateInfo qci{};
+        qci.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+        qci.queueFamilyIndex = vk.queueFamily;
+        qci.queueCount = 1;
+        qci.pQueuePriorities = &prio;
+        VkDeviceCreateInfo dci{};
+        dci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+        dci.queueCreateInfoCount = 1;
+        dci.pQueueCreateInfos = &qci;
+        if (vkCreateDevice(vk.phys, &dci, nullptr, &vk.device) != VK_SUCCESS) {
+            err = "vkCreateDevice failed";
+            return false;
+        }
+        vkGetDeviceQueue(vk.device, vk.queueFamily, 0, &vk.queue);
+    }
+    {
+        VkCommandPoolCreateInfo cpci{};
+        cpci.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+        cpci.queueFamilyIndex = vk.queueFamily;
+        cpci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+        if (vkCreateCommandPool(vk.device, &cpci, nullptr, &vk.cmdPool) != VK_SUCCESS) {
+            err = "vkCreateCommandPool failed";
+            return false;
+        }
+        VkCommandBufferAllocateInfo cbai{};
+        cbai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        cbai.commandPool = vk.cmdPool;
+        cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        cbai.commandBufferCount = 1;
+        if (vkAllocateCommandBuffers(vk.device, &cbai, &vk.cmd) != VK_SUCCESS) {
+            err = "vkAllocateCommandBuffers failed";
+            return false;
+        }
+    }
+    const VkDeviceSize bytesN = static_cast<VkDeviceSize>(N) * sizeof(float);
+    vk.buffers.reserve(8);
+    auto addBuffer = [&](VkDeviceSize bytes, VkStack::Buffer*& slot) -> bool {
+        vk.buffers.emplace_back();
+        if (!createHostBuffer(vk, bytes, vk.buffers.back(), err)) return false;
+        slot = &vk.buffers.back();
+        return true;
+    };
+    if (!addBuffer(static_cast<VkDeviceSize>(maxFrameBytes), vk.frameBuf)) return false;
+    if (!addBuffer(bytesN, vk.sumBuf)) return false;
+    if (!addBuffer(bytesN, vk.sumSqBuf)) return false;
+    if (!addBuffer(bytesN, vk.countBuf)) return false;
+    if (!addBuffer(bytesN, vk.meanBuf)) return false;
+    if (!addBuffer(bytesN, vk.sdBuf)) return false;
+    if (!addBuffer(bytesN, vk.extraBuf)) return false;
+    if (!addBuffer(sizeof(gpu::StackParamsGpu), vk.paramsBuf)) return false;
+    vk.maxFrameBytes = maxFrameBytes;
+    vk.canvasPixels = N;
+    if (!buildStackPipeline(vk, err)) return false;
+    {
+        VkDescriptorBufferInfo info[8]{};
+        VkBuffer bufs[8] = {vk.frameBuf->buffer, vk.sumBuf->buffer, vk.sumSqBuf->buffer, vk.countBuf->buffer,
+                            vk.meanBuf->buffer, vk.sdBuf->buffer, vk.paramsBuf->buffer, vk.extraBuf->buffer};
+        VkWriteDescriptorSet writes[8]{};
+        for (int i = 0; i < 8; ++i) {
+            info[i].buffer = bufs[i];
+            info[i].offset = 0;
+            info[i].range = VK_WHOLE_SIZE;
+            writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[i].dstSet = vk.ds;
+            writes[i].dstBinding = static_cast<uint32_t>(i);
+            writes[i].descriptorCount = 1;
+            writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[i].pBufferInfo = &info[i];
+        }
+        vkUpdateDescriptorSets(vk.device, 8, writes, 0, nullptr);
+    }
+    // Clear six accumulation planes (the binding permutation: sums in
+    // sum/sumSq/count buffers, weights in mean/sd/extra buffers).
+    std::memset(vk.sumBuf->mapped, 0, static_cast<size_t>(bytesN));
+    std::memset(vk.sumSqBuf->mapped, 0, static_cast<size_t>(bytesN));
+    std::memset(vk.countBuf->mapped, 0, static_cast<size_t>(bytesN));
+    std::memset(vk.meanBuf->mapped, 0, static_cast<size_t>(bytesN));
+    std::memset(vk.sdBuf->mapped, 0, static_cast<size_t>(bytesN));
+    std::memset(vk.extraBuf->mapped, 0, static_cast<size_t>(bytesN));
+    const uint32_t gx = static_cast<uint32_t>((outW + gpu::kLocalSizeX - 1) / gpu::kLocalSizeX);
+    const uint32_t gy = static_cast<uint32_t>((outH + gpu::kLocalSizeY - 1) / gpu::kLocalSizeY);
+    const auto t0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < nFrames; ++i) {
+        if (params.cancel && params.cancel->load()) { err = "cancelled"; return false; }
+        gpu::StackParamsGpu p;
+        gpu::fillParams(p, outW, outH, frames[i], cfa, 0, 0, 0.0);
+        p.pixfrac = static_cast<float>(std::clamp(params.pixfrac, 0.1, 0.95));
+        p.drizzleScale = scale;
+        std::memcpy(vk.paramsBuf->mapped, &p, sizeof(p));
+        const size_t bytes = static_cast<size_t>(frames[i].frameWidth) * frames[i].frameHeight * 2u;
+        if (bytes > vk.maxFrameBytes) { err = "frame larger than GPU buffer"; return false; }
+        std::memcpy(vk.frameBuf->mapped, maps[i].data(), bytes);
+        if (bytes < vk.maxFrameBytes)
+            std::memset(static_cast<unsigned char*>(vk.frameBuf->mapped) + bytes, 0,
+                        static_cast<size_t>(vk.maxFrameBytes - bytes));
+        vkResetCommandBuffer(vk.cmd, 0);
+        VkCommandBufferBeginInfo bi{};
+        bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        if (vkBeginCommandBuffer(vk.cmd, &bi) != VK_SUCCESS) { err = "vkBeginCommandBuffer failed"; return false; }
+        vkCmdBindPipeline(vk.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk.drizzlePipeline);
+        vkCmdBindDescriptorSets(vk.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk.pipeLayout, 0, 1, &vk.ds, 0, nullptr);
+        vkCmdDispatch(vk.cmd, gx, gy, 1);
+        if (vkEndCommandBuffer(vk.cmd) != VK_SUCCESS) { err = "vkEndCommandBuffer failed"; return false; }
+        VkSubmitInfo si{};
+        si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        si.commandBufferCount = 1;
+        si.pCommandBuffers = &vk.cmd;
+        if (vkQueueSubmit(vk.queue, 1, &si, VK_NULL_HANDLE) != VK_SUCCESS ||
+            vkQueueWaitIdle(vk.queue) != VK_SUCCESS) {
+            err = "vkQueueSubmit/Wait failed";
+            return false;
+        }
+        if (progress) {
+            DrizzleProgress dp;
+            dp.done = i + 1;
+            dp.total = nFrames;
+            dp.elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            progress(dp);
+        }
+    }
+    finalizeDrizzlePlanes(outW, outH,
+                          static_cast<const float*>(vk.sumBuf->mapped),
+                          static_cast<const float*>(vk.sumSqBuf->mapped),
+                          static_cast<const float*>(vk.countBuf->mapped),
+                          static_cast<const float*>(vk.meanBuf->mapped),
+                          static_cast<const float*>(vk.sdBuf->mapped),
+                          static_cast<const float*>(vk.extraBuf->mapped), out);
+    out.stats.frames = nFrames;
+    out.backend = "vulkan-drizzle";
+    return true;
+}
+
 #else  // !ASTRO_HAVE_VULKAN
 
 bool vulkanBackendProbe(std::string* info) {
@@ -566,6 +756,12 @@ bool vulkanBackendProbe(std::string* info) {
 
 bool stackFramesVulkan(const std::vector<StackFrame>&, int, int, const CfaPattern&, const StackParams&,
                        StackResult&, std::string& err, const std::function<void(const StackProgress&)>&) {
+    err = "Vulkan backend is not compiled in";
+    return false;
+}
+
+bool stackFramesDrizzleVulkan(const std::vector<StackFrame>&, int, int, const CfaPattern&, const DrizzleParams&,
+                              DrizzleResult&, std::string& err, const std::function<void(const DrizzleProgress&)>&) {
     err = "Vulkan backend is not compiled in";
     return false;
 }

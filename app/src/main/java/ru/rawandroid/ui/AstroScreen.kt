@@ -281,7 +281,7 @@ private fun AstroSetupView(
                 val totalCacheFrames = selectedLights + calibFrames
                 val fast = controller.profile == "fast"
                 val perFrameMb = if (fast) 12 else 48
-                val masterMb = if (fast) 24 else if (controller.profile == "max") 278 else 97
+                val masterMb = if (fast) 24 else if (controller.profile == "max") 278 * controller.drizzleScale * controller.drizzleScale else 97
                 val cacheMb = totalCacheFrames * perFrameMb + masterMb
                 val backendFactor = if (controller.backend == "cpu") 1.6 else 1.0
                 val medianFactor = if (controller.method == "median") 1.5 else 1.0
@@ -357,6 +357,14 @@ private fun AstroSetupView(
                             onChange = { controller.selectDrizzleSigma(it) },
                             onCommit = {},
                         )
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            PillChip("1x", controller.drizzleScale == 1, { controller.selectDrizzleScale(1) })
+                            PillChip("2x", controller.drizzleScale == 2, { controller.selectDrizzleScale(2) })
+                            PillChip("GPU", controller.drizzleGpu, { controller.selectDrizzleGpu(!controller.drizzleGpu) })
+                        }
                         Text(
                             text = stringResource(R.string.astro_drizzle_note),
                             style = MaterialTheme.typography.labelSmall,

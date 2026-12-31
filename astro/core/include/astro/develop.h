@@ -38,6 +38,11 @@ struct DevelopOptions {
     double ghsSp = 0.025; // symmetry point (0..1)
     double ghsLp = 0.0;  // shadow protection (<= SP)
     double ghsHp = 1.0;  // highlight protection (>= SP)
+
+    // Spatial scale of the finishing kernels/masks relative to the default
+    // 1x CFA master pixel grid. Set to 2 for full-resolution 2x drizzle
+    // masters so denoise/detail/mask radii cover the same physical area.
+    int kernelScale = 1;
 };
 
 struct DevelopResult {
@@ -84,5 +89,17 @@ bool developMasterToRgb16(const std::vector<float>& master, int width, int heigh
                           const CfaPattern& cfa, const float preMul[4], const float rgbCam[3][4],
                           int flip, const DevelopOptions& opts, std::vector<uint16_t>& rgb16,
                           int& outWidth, int& outHeight, DevelopResult& info, std::string& err);
+
+// Low-memory streaming variants for RGB drizzle masters (preview RGBA8 and
+// 16-bit TIFF export). Process sensor rows in a sliding window for the linear
+// chroma denoise instead of allocating full-frame linear planes.
+bool developMasterRgbToRgba8(const std::vector<float>& rgbMaster, int width, int height,
+                             const float preMul[4], const float rgbCam[3][4], int flip,
+                             const DevelopOptions& opts, std::vector<uint8_t>& rgba,
+                             int& outWidth, int& outHeight, DevelopResult& info, std::string& err);
+bool developMasterRgbToRgb16(const std::vector<float>& rgbMaster, int width, int height,
+                             const float preMul[4], const float rgbCam[3][4], int flip,
+                             const DevelopOptions& opts, std::vector<uint16_t>& rgb16,
+                             int& outWidth, int& outHeight, DevelopResult& info, std::string& err);
 
 }  // namespace astro

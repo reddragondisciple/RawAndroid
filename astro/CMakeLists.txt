@@ -35,6 +35,19 @@ add_custom_command(
     VERBATIM)
 list(APPEND ASTRO_SHADER_DEPS "${ASTRO_GLES_SRC_HEADER}")
 
+set(ASTRO_DZ_GLES_SRC_HEADER "${ASTRO_GENERATED_DIR}/astro/drizzle_gles_src.h")
+add_custom_command(
+    OUTPUT "${ASTRO_DZ_GLES_SRC_HEADER}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${ASTRO_GENERATED_DIR}/astro"
+    COMMAND ${CMAKE_COMMAND} -DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/core/shaders/drizzle_gles.comp
+            -DOUTPUT=${ASTRO_DZ_GLES_SRC_HEADER} -DSYMBOL=kDrizzleGlesSrc
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/text2header.cmake
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/core/shaders/drizzle_gles.comp
+             ${CMAKE_CURRENT_SOURCE_DIR}/cmake/text2header.cmake
+    COMMENT "Embedding GLES drizzle shader"
+    VERBATIM)
+list(APPEND ASTRO_SHADER_DEPS "${ASTRO_DZ_GLES_SRC_HEADER}")
+
 # Vulkan Compute (primary backend): SPIR-V is compiled by glslc when present;
 # otherwise the checked-in fallback header astro/stack_comp_spv.h is used.
 find_package(Vulkan QUIET)
@@ -57,6 +70,20 @@ if(Vulkan_FOUND)
             COMMENT "Compiling Vulkan compute shader to SPIR-V"
             VERBATIM)
         list(APPEND ASTRO_SHADER_DEPS "${ASTRO_SPV_HEADER}")
+        set(ASTRO_DZ_SPV_FILE "${ASTRO_GENERATED_DIR}/drizzle.comp.spv")
+        set(ASTRO_DZ_SPV_HEADER "${ASTRO_GENERATED_DIR}/astro/drizzle_comp_spv.h")
+        add_custom_command(
+            OUTPUT "${ASTRO_DZ_SPV_HEADER}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${ASTRO_GENERATED_DIR}/astro"
+            COMMAND "${ASTRO_GLSL_COMPILER}" --target-env=vulkan1.0 -O
+                    -o "${ASTRO_DZ_SPV_FILE}" "${CMAKE_CURRENT_SOURCE_DIR}/core/shaders/drizzle.comp"
+            COMMAND ${CMAKE_COMMAND} -DINPUT=${ASTRO_DZ_SPV_FILE} -DOUTPUT=${ASTRO_DZ_SPV_HEADER}
+                    -DSYMBOL=kDrizzleCompSpv -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/spv2header.cmake
+            DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/core/shaders/drizzle.comp
+                     ${CMAKE_CURRENT_SOURCE_DIR}/cmake/spv2header.cmake
+            COMMENT "Compiling Vulkan drizzle shader to SPIR-V"
+            VERBATIM)
+        list(APPEND ASTRO_SHADER_DEPS "${ASTRO_DZ_SPV_HEADER}")
         message(STATUS "astro: Vulkan compute enabled (glslc: ${ASTRO_GLSL_COMPILER})")
     else()
         message(STATUS "astro: Vulkan compute enabled (glslc not found, using checked-in SPIR-V header)")

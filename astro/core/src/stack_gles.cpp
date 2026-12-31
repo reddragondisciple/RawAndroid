@@ -1,4 +1,5 @@
 #include "astro/stack.h"
+#include "astro/drizzle.h"
 
 #include <algorithm>
 #include <chrono>
@@ -16,6 +17,7 @@
 #include <EGL/egl.h>
 #include <GLES3/gl31.h>
 #include "astro/stack_gles_src.h"
+#include "astro/drizzle_gles_src.h"
 
 #include <cstdio>
 #endif
@@ -398,6 +400,145 @@ bool stackFramesGles(const std::vector<StackFrame>&, int, int, const CfaPattern&
     return false;
 }
 
+#endif
+
+
+#ifdef ASTRO_HAVE_GLES
+bool stackFramesDrizzleGles(const std::vector<StackFrame>& frames, int canvasW, int canvasH,
+                            const CfaPattern& cfa, const DrizzleParams& params,
+                            DrizzleResult& out, std::string& err,
+                            const std::function<void(const DrizzleProgress&)>& progress) {
+    out = DrizzleResult{};
+    if (frames.empty()) { err = "no frames to drizzle"; return false; }
+    const int scale = (params.scale >= 2) ? 2 : 1;
+    const int outW = canvasW * scale, outH = canvasH * scale;
+    const size_t N = static_cast<size_t>(outW) * outH;
+    const int nFrames = static_cast<int>(frames.size());
+    std::vector<MappedU16> maps(nFrames);
+    size_t maxFrameBytes = 0;
+    for (int i = 0; i < nFrames; ++i) {
+        if (!maps[i].open(frames[i].calibratedPath,
+                          static_cast<size_t>(frames[i].frameWidth) * frames[i].frameHeight, err))
+            return false;
+        maxFrameBytes = std::max(maxFrameBytes, gpu::frameByteSize(frames[i].frameWidth, frames[i].frameHeight));
+    }
+    EglState egl;
+    std::string info;
+    if (!createGlesContext(egl, info, err)) return false;
+    GLuint shader = glCreateShader(GL_COMPUTE_SHADER);
+    glShaderSource(shader, 1, &kDrizzleGlesSrc, nullptr);
+    glCompileShader(shader);
+    GLint ok = 0;
+    glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[2048];
+        glGetShaderInfoLog(shader, sizeof(log), nullptr, log);
+        glDeleteShader(shader);
+        err = std::string("GLES drizzle shader compile failed: ") + log;
+        return false;
+    }
+    GLuint program = glCreateProgram();
+    glAttachShader(program, shader);
+    glLinkProgram(program);
+    glGetProgramiv(program, GL_LINK_STATUS, &ok);
+    glDeleteShader(shader);
+    if (!ok) {
+        char log[2048];
+        glGetProgramInfoLog(program, sizeof(log), nullptr, log);
+        glDeleteProgram(program);
+        err = std::string("GLES drizzle program link failed: ") + log;
+        return false;
+    }
+    glUseProgram(program);
+    const GLsizeiptr bytesN = static_cast<GLsizeiptr>(N * sizeof(float));
+    std::vector<unsigned char> zeros(N * sizeof(float), 0);
+    GLuint frameBuf = 0;
+    GlBuffer sum, sumSq, count, mean, sd, extra, gparams;
+    bool bufOk = true;
+    glGenBuffers(1, &frameBuf);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, frameBuf);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>(maxFrameBytes), nullptr, GL_DYNAMIC_DRAW);
+    bufOk = bufOk && checkGl("drizzle frame buffer", err);
+    bufOk = bufOk && sum.create(bytesN, zeros.data(), err);
+    bufOk = bufOk && sumSq.create(bytesN, zeros.data(), err);
+    bufOk = bufOk && count.create(bytesN, zeros.data(), err);
+    bufOk = bufOk && mean.create(bytesN, zeros.data(), err);
+    bufOk = bufOk && sd.create(bytesN, zeros.data(), err);
+    bufOk = bufOk && extra.create(bytesN, zeros.data(), err);
+    bufOk = bufOk && gparams.create(static_cast<GLsizeiptr>(sizeof(gpu::StackParamsGpu)), nullptr, err);
+    auto cleanup = [&]() {
+        if (frameBuf) glDeleteBuffers(1, &frameBuf);
+        sum.destroy(); sumSq.destroy(); count.destroy(); mean.destroy(); sd.destroy(); extra.destroy(); gparams.destroy();
+        if (program) glDeleteProgram(program);
+    };
+    if (!bufOk) { cleanup(); return false; }
+    auto bindAll = [&]() {
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, frameBuf);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, sum.id);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, sumSq.id);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, count.id);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, mean.id);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, sd.id);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, gparams.id);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, extra.id);
+    };
+    const GLuint gx = static_cast<GLuint>((outW + gpu::kLocalSizeX - 1) / gpu::kLocalSizeX);
+    const GLuint gy = static_cast<GLuint>((outH + gpu::kLocalSizeY - 1) / gpu::kLocalSizeY);
+    const auto t0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < nFrames; ++i) {
+        if (params.cancel && params.cancel->load()) { err = "cancelled"; cleanup(); return false; }
+        gpu::StackParamsGpu p;
+        gpu::fillParams(p, outW, outH, frames[i], cfa, 0, 0, 0.0);
+        p.pixfrac = static_cast<float>(std::clamp(params.pixfrac, 0.1, 0.95));
+        p.drizzleScale = scale;
+        if (!gparams.upload(&p, sizeof(p), err)) { cleanup(); return false; }
+        const size_t bytes = static_cast<size_t>(frames[i].frameWidth) * frames[i].frameHeight * 2u;
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, frameBuf);
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, static_cast<GLsizeiptr>(bytes), maps[i].data());
+        if (!checkGl("drizzle frame upload", err)) { cleanup(); return false; }
+        bindAll();
+        glDispatchCompute(gx, gy, 1);
+        glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+        glFinish();
+        if (!checkGl("drizzle glDispatchCompute", err)) { cleanup(); return false; }
+        if (progress) {
+            DrizzleProgress dp;
+            dp.done = i + 1;
+            dp.total = nFrames;
+            dp.elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            progress(dp);
+        }
+    }
+    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
+    GLuint ids[6] = {sum.id, sumSq.id, count.id, mean.id, sd.id, extra.id};
+    const float* ptr[6] = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
+    bool mapOk = true;
+    for (int b = 0; b < 6; ++b) {
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, ids[b]);
+        ptr[b] = static_cast<const float*>(glMapBufferRange(GL_SHADER_STORAGE_BUFFER, 0, bytesN, GL_MAP_READ_BIT));
+        if (!ptr[b]) { err = "GLES drizzle glMapBufferRange failed"; mapOk = false; break; }
+    }
+    if (mapOk) {
+        finalizeDrizzlePlanes(outW, outH, ptr[0], ptr[1], ptr[2], ptr[3], ptr[4], ptr[5], out);
+        out.stats.frames = nFrames;
+        out.backend = "gles-drizzle";
+    }
+    for (int b = 0; b < 6; ++b) {
+        if (!ptr[b]) continue;
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, ids[b]);
+        glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+    }
+    cleanup();
+    if (!mapOk) return false;
+    (void)info;
+    return true;
+}
+#else
+bool stackFramesDrizzleGles(const std::vector<StackFrame>&, int, int, const CfaPattern&, const DrizzleParams&,
+                            DrizzleResult&, std::string& err, const std::function<void(const DrizzleProgress&)>&) {
+    err = "GLES backend is not compiled in";
+    return false;
+}
 #endif
 
 }  // namespace astro

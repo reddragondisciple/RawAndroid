@@ -473,8 +473,19 @@ bool runPipeline(const Session& session, const json& opts, const std::string& ou
             DrizzleParams dp;
             dp.pixfrac = opts.value("drizzlePixfrac", 0.8);
             dp.sigmaClip = opts.value("drizzleSigma", 2.5);
+            dp.scale = opts.value("drizzleScale", 1);
             dp.cancel = &g_cancel;
-            if (!stackFramesDrizzleCpu(g.frames, W, H, cfa, dp, drizzleOut, se)) {
+            const std::string dzBackend = opts.value("drizzleBackend", std::string("cpu"));
+            bool dzOk = false;
+            if (dzBackend == "vulkan" || dzBackend == "gles") {
+                dp.sigmaClip = 0.0; // GPU drizzle currently weighted mean only
+                if (dzBackend == "vulkan") dzOk = stackFramesDrizzleVulkan(g.frames, W, H, cfa, dp, drizzleOut, se);
+                else dzOk = stackFramesDrizzleGles(g.frames, W, H, cfa, dp, drizzleOut, se);
+                if (!dzOk) { se.clear(); dzOk = stackFramesDrizzleCpu(g.frames, W, H, cfa, dp, drizzleOut, se); }
+            } else {
+                dzOk = stackFramesDrizzleCpu(g.frames, W, H, cfa, dp, drizzleOut, se);
+            }
+            if (!dzOk) {
                 setError(se);
                 return false;
             }
@@ -561,15 +572,16 @@ bool runPipeline(const Session& session, const json& opts, const std::string& ou
         masterFileName = "master_rgb.f32";
         masterType = "rgb";
         drizzleJson = {{"pixfrac", opts.value("drizzlePixfrac", 0.8)},
-                       {"sigma_clip", opts.value("drizzleSigma", 2.5)}, {"scale", 1.0},
+                       {"sigma_clip", opts.value("drizzleSigma", 2.5)},
+                       {"scale", opts.value("drizzleScale", 1)},
                        {"holes_r", drizzleOut.stats.holeFractionR}, {"holes_g", drizzleOut.stats.holeFractionG},
                        {"holes_b", drizzleOut.stats.holeFractionB},
                        {"mean_weight_r", drizzleOut.stats.meanWeightR},
                        {"mean_weight_g", drizzleOut.stats.meanWeightG},
                        {"mean_weight_b", drizzleOut.stats.meanWeightB},
                        {"holes_filled", drizzleOut.stats.holesFilled}};
-        backendUsedOut = "cpu-drizzle";
-        backendInfoOut = "CPU pull drizzle";
+        backendUsedOut = drizzleOut.backend;
+        backendInfoOut = drizzleOut.backend == "vulkan-drizzle" ? "Vulkan pull drizzle" : (drizzleOut.backend == "gles-drizzle" ? "GLES pull drizzle" : "CPU pull drizzle");
         methodOut = "drizzle";
         const std::string masterRgb = (fs::path(outDir) / "master_rgb.f32").string();
         if (!writeFloat32(masterRgb, drizzleOut.rgb.data(), drizzleOut.rgb.size(), err)) {
@@ -582,10 +594,12 @@ bool runPipeline(const Session& session, const json& opts, const std::string& ou
     }
     const double totalSec = secondsSince(tTotal);
     json meta;
+    const int metaW = useDrizzle ? drizzleOut.width : W;
+    const int metaH = useDrizzle ? drizzleOut.height : H;
     std::string writeErr = buildMasterJson(session, gs, hdr, profile, exportMaxEdge, registerModel, methodOut,
                                            kappa, sp.iterations, pauseMs, useDrizzle ? std::string("cpu") : backendToString(backend),
                                            backendUsedOut, backendInfoOut, calibTotalSec, regSec,
-                                           stackTotalSec, totalSec, frameReports, W, H, cfa,
+                                           stackTotalSec, totalSec, frameReports, metaW, metaH, cfa,
                                            (fs::path(outDir) / (useDrizzle ? "master_rgb.f32" : "master.f32")).string(), meta,
                                            masterFileName, masterType, drizzleJson);
     if (!writeErr.empty()) {
@@ -623,7 +637,8 @@ bool runPipeline(const Session& session, const json& opts, const std::string& ou
 }
 
 bool loadMasterMeta(const std::string& masterJsonPath, int& W, int& H, CfaPattern& cfa, float preMul[4],
-                    float rgbCam[3][4], int& flip, std::string& masterPath, bool& rgbMaster, std::string& err) {
+                    float rgbCam[3][4], int& flip, std::string& masterPath, bool& rgbMaster, std::string& err,
+                    int* drizzleScaleOut = nullptr) {
     std::ifstream f(masterJsonPath);
     if (!f) {
         err = "cannot open " + masterJsonPath;
@@ -655,10 +670,61 @@ bool loadMasterMeta(const std::string& masterJsonPath, int& W, int& H, CfaPatter
     }
     flip = meta.value("flip", 0);
     rgbMaster = meta.value("master_type", std::string("cfa")) == "rgb";
+    if (drizzleScaleOut) {
+        *drizzleScaleOut = 1;
+        if (meta.contains("drizzle") && meta["drizzle"].is_object())
+            *drizzleScaleOut = meta["drizzle"].value("scale", 1);
+    }
     std::string mf = meta.value("master_file", std::string("master.f32"));
     fs::path mp = mf;
     if (mp.is_relative()) mp = fs::path(masterJsonPath).parent_path() / mp;
     masterPath = mp.string();
+    return true;
+}
+
+// Box-downsamples an RGB drizzle master in sensor orientation so its longer
+// oriented edge is at most maxEdge. Returns true if the buffer was replaced.
+bool downsampleRgbMasterBox(std::vector<float>& master, int& W, int& H, int flip, int maxEdge) {
+    if (maxEdge <= 0) return false;
+    int oriW = W, oriH = H;
+    if (flip & 4) std::swap(oriW, oriH);
+    if (std::max(oriW, oriH) <= maxEdge) return false;
+    const double sc = static_cast<double>(maxEdge) / static_cast<double>(std::max(oriW, oriH));
+    const int toW = std::max(1, static_cast<int>(std::lround(oriW * sc)));
+    const int toH = std::max(1, static_cast<int>(std::lround(oriH * sc)));
+    const int rw = (flip & 4) ? toH : toW;
+    const int rh = (flip & 4) ? toW : toH;
+    if (rw == W && rh == H) return false;
+    std::vector<float> small(static_cast<size_t>(rw) * rh * 3);
+    for (int y = 0; y < rh; ++y) {
+        const int sy0 = static_cast<int>(static_cast<long long>(y) * H / rh);
+        const int sy1 = std::max(sy0 + 1, static_cast<int>(static_cast<long long>(y + 1) * H / rh));
+        for (int x = 0; x < rw; ++x) {
+            const int sx0 = static_cast<int>(static_cast<long long>(x) * W / rw);
+            const int sx1 = std::max(sx0 + 1, static_cast<int>(static_cast<long long>(x + 1) * W / rw));
+            double sr = 0.0, sg = 0.0, sb = 0.0;
+            int cnt = 0;
+            for (int yy = sy0; yy < std::min(sy1, H); ++yy) {
+                const size_t row = static_cast<size_t>(yy) * W;
+                for (int xx = sx0; xx < std::min(sx1, W); ++xx) {
+                    const size_t si = (row + xx) * 3;
+                    sr += master[si + 0];
+                    sg += master[si + 1];
+                    sb += master[si + 2];
+                    ++cnt;
+                }
+            }
+            const size_t di = (static_cast<size_t>(y) * rw + x) * 3;
+            if (cnt > 0) {
+                small[di + 0] = static_cast<float>(sr / cnt);
+                small[di + 1] = static_cast<float>(sg / cnt);
+                small[di + 2] = static_cast<float>(sb / cnt);
+            }
+        }
+    }
+    master.swap(small);
+    W = rw;
+    H = rh;
     return true;
 }
 
@@ -857,7 +923,8 @@ Java_ru_rawandroid_nativebridge_AstroNative_nativeDevelopToBitmap(JNIEnv* env, j
         float preMul[4], rgbCam[3][4];
         std::string masterPath, err;
         bool rgbMaster = false;
-        if (!loadMasterMeta(masterJson, W, H, cfa, preMul, rgbCam, flip, masterPath, rgbMaster, err)) {
+        int dzScale = 1;
+        if (!loadMasterMeta(masterJson, W, H, cfa, preMul, rgbCam, flip, masterPath, rgbMaster, err, &dzScale)) {
             setError(err);
             return 1;
         }
@@ -894,65 +961,15 @@ Java_ru_rawandroid_nativebridge_AstroNative_nativeDevelopToBitmap(JNIEnv* env, j
         DevelopResult info;
         if (rgbMaster) {
             // RGB drizzle master: for previews, downsample the raw RGB master
-            // first (box filter) and develop the reduced master, avoiding the
-            // full-res RGB linear buffers (~1.3 GB peak on 24 MP).
-            if (maxEdge > 0 && std::max(W, H) > maxEdge) {
-                int oriW = W, oriH = H;
-                if (flip & 4) std::swap(oriW, oriH);
-                int toW = oriW, toH = oriH;
-                const double sc = static_cast<double>(maxEdge) / static_cast<double>(std::max(oriW, oriH));
-                toW = std::max(1, static_cast<int>(std::lround(oriW * sc)));
-                toH = std::max(1, static_cast<int>(std::lround(oriH * sc)));
-                const int rw = (flip & 4) ? toH : toW;
-                const int rh = (flip & 4) ? toW : toH;
-                if (rw != W || rh != H) {
-                    std::vector<float> small(static_cast<size_t>(rw) * rh * 3);
-                    for (int y = 0; y < rh; ++y) {
-                        const int sy0 = static_cast<int>(static_cast<long long>(y) * H / rh);
-                        const int sy1 = std::max(sy0 + 1, static_cast<int>(static_cast<long long>(y + 1) * H / rh));
-                        for (int x = 0; x < rw; ++x) {
-                            const int sx0 = static_cast<int>(static_cast<long long>(x) * W / rw);
-                            const int sx1 = std::max(sx0 + 1, static_cast<int>(static_cast<long long>(x + 1) * W / rw));
-                            double sr = 0.0, sg = 0.0, sb = 0.0;
-                            int cnt = 0;
-                            for (int yy = sy0; yy < std::min(sy1, H); ++yy) {
-                                const size_t row = static_cast<size_t>(yy) * W;
-                                for (int xx = sx0; xx < std::min(sx1, W); ++xx) {
-                                    const size_t si = (row + xx) * 3;
-                                    sr += master[si + 0];
-                                    sg += master[si + 1];
-                                    sb += master[si + 2];
-                                    ++cnt;
-                                }
-                            }
-                            const size_t di = (static_cast<size_t>(y) * rw + x) * 3;
-                            if (cnt > 0) {
-                                small[di + 0] = static_cast<float>(sr / cnt);
-                                small[di + 1] = static_cast<float>(sg / cnt);
-                                small[di + 2] = static_cast<float>(sb / cnt);
-                            }
-                        }
-                    }
-                    master.swap(small);
-                    W = rw;
-                    H = rh;
-                }
-                dev.maxEdge = 0;
-            }
-            DevelopResult dr;
-            if (!developMasterRgb(master, W, H, preMul, rgbCam, flip, dev, dr, err)) {
+            // first (box filter) and use the row-streaming RGB develop, which
+            // avoids full-frame linear planes and second full-size buffers.
+            const bool ds = downsampleRgbMasterBox(master, W, H, flip, maxEdge);
+            dev.maxEdge = 0; // downscaling is done on the raw master above
+            if (!ds && dzScale >= 2) dev.kernelScale = 2;
+            if (!developMasterRgbToRgba8(master, W, H, preMul, rgbCam, flip, dev, rgba, ow, oh, info, err)) {
                 setError(err);
                 return 1;
             }
-            ow = dr.width; oh = dr.height;
-            rgba.resize(static_cast<size_t>(ow) * oh * 4);
-            for (size_t i = 0; i < static_cast<size_t>(ow) * oh; ++i) {
-                rgba[i * 4 + 0] = dr.rgb8[i * 3 + 0];
-                rgba[i * 4 + 1] = dr.rgb8[i * 3 + 1];
-                rgba[i * 4 + 2] = dr.rgb8[i * 3 + 2];
-                rgba[i * 4 + 3] = 255;
-            }
-            info = dr;
         } else if (!developMasterToRgba8(master, W, H, cfa, preMul, rgbCam, flip, dev, rgba, ow, oh, info, err)) {
             setError(err);
             return 1;
@@ -1013,7 +1030,8 @@ Java_ru_rawandroid_nativebridge_AstroNative_nativeAstroExportTiff(JNIEnv* env, j
         float preMul[4], rgbCam[3][4];
         std::string masterPath, err;
         bool rgbMaster = false;
-        if (!loadMasterMeta(masterJson, W, H, cfa, preMul, rgbCam, flip, masterPath, rgbMaster, err)) {
+        int dzScale = 1;
+        if (!loadMasterMeta(masterJson, W, H, cfa, preMul, rgbCam, flip, masterPath, rgbMaster, err, &dzScale)) {
             setError(err);
             return 1;
         }
@@ -1049,13 +1067,13 @@ Java_ru_rawandroid_nativebridge_AstroNative_nativeAstroExportTiff(JNIEnv* env, j
         int ow = 0, oh = 0;
         DevelopResult info;
         if (rgbMaster) {
-            DevelopResult dr;
-            if (!developMasterRgb(master, W, H, preMul, rgbCam, flip, dev, dr, err)) {
+            const bool ds = downsampleRgbMasterBox(master, W, H, flip, maxEdge);
+            dev.maxEdge = 0;
+            if (!ds && dzScale >= 2) dev.kernelScale = 2;
+            if (!developMasterRgbToRgb16(master, W, H, preMul, rgbCam, flip, dev, rgb16, ow, oh, info, err)) {
                 setError(err);
                 return 1;
             }
-            ow = dr.width; oh = dr.height;
-            rgb16 = std::move(dr.rgb16);
         } else if (!developMasterToRgb16(master, W, H, cfa, preMul, rgbCam, flip, dev, rgb16, ow, oh, info, err)) {
             setError(err);
             return 1;
