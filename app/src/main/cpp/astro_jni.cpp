@@ -26,6 +26,7 @@
 #include "astro/calibration.h"
 #include "astro/canvas.h"
 #include "astro/develop.h"
+#include "astro/drizzle.h"
 #include "astro/image_io.h"
 #include "astro/mmap_file.h"
 #include "astro/registration.h"
@@ -137,7 +138,10 @@ std::string buildMasterJson(const Session& session, const std::vector<GroupWork>
                             const std::string& backendRequested, const std::string& backendUsed,
                             const std::string& backendInfo, double calibSec, double regSec,
                             double stackSec, double totalSec, const json& frameReports, int W, int H,
-                            const CfaPattern& cfa, const std::string& masterFile, json& outMeta) {
+                            const CfaPattern& cfa, const std::string& masterFile, json& outMeta,
+                            const std::string& masterFileName = "master.f32",
+                            const std::string& masterType = "cfa",
+                            const json& drizzleJson = json()) {
     const CalibratedSet& c0 = gs[0].cset;
     json meta;
     meta["version"] = 1;
@@ -145,7 +149,9 @@ std::string buildMasterJson(const Session& session, const std::vector<GroupWork>
     meta["height"] = H;
     meta["cfa"] = cfa.toString();
     meta["white"] = 1.0;
-    meta["master_file"] = "master.f32";
+    meta["master_file"] = masterFileName;
+    meta["master_type"] = masterType;
+    if (!drizzleJson.is_null()) meta["drizzle"] = drizzleJson;
     meta["flip"] = c0.refInfo.flip;
     meta["camera"] = cameraName(c0.refInfo.make, c0.refInfo.model);
     meta["preMul"] = {c0.refInfo.preMul[0], c0.refInfo.preMul[1], c0.refInfo.preMul[2], c0.refInfo.preMul[3]};
@@ -271,6 +277,7 @@ bool runPipeline(const Session& session, const json& opts, const std::string& ou
         }
     }
     const bool hdr = gs.size() > 1;
+    bool useDrizzle = maximum && !hdr && gs.size() == 1;
     std::error_code ec;
     fs::create_directories(outDir, ec);
     if (ec) {
@@ -453,6 +460,7 @@ bool runPipeline(const Session& session, const json& opts, const std::string& ou
     sp.backend = backend;
     sp.cancel = &g_cancel;
     double stackTotalSec = 0.0;
+    DrizzleResult drizzleOut;
     for (size_t gi = 0; gi < gs.size(); ++gi) {
         GroupWork& g = gs[gi];
         if (g_cancel.load()) {
@@ -461,7 +469,26 @@ bool runPipeline(const Session& session, const json& opts, const std::string& ou
         }
         const auto t0 = std::chrono::steady_clock::now();
         std::string se;
-        if (!stackFrames(g.frames, W, H, cfa, sp, g.sresult, se, [&](const StackProgress& p) {
+        if (useDrizzle) {
+            DrizzleParams dp;
+            dp.pixfrac = opts.value("drizzlePixfrac", 0.8);
+            dp.cancel = &g_cancel;
+            if (!stackFramesDrizzleCpu(g.frames, W, H, cfa, dp, drizzleOut, se)) {
+                setError(se);
+                return false;
+            }
+            const double maxHole = std::max({drizzleOut.stats.holeFractionR, drizzleOut.stats.holeFractionG,
+                                              drizzleOut.stats.holeFractionB});
+            if (maxHole > 0.05) { // insufficient dithering (e.g. few lights): fallback to CFA bicubic stack
+                useDrizzle = false;
+                if (!stackFrames(g.frames, W, H, cfa, sp, g.sresult, se, [&](const StackProgress& p) {
+                        cb.send(2, p.strip, p.strips, "stacking group " + std::to_string(g.group->id));
+                    })) {
+                    setError(se);
+                    return false;
+                }
+            }
+        } else if (!stackFrames(g.frames, W, H, cfa, sp, g.sresult, se, [&](const StackProgress& p) {
                 cb.send(2, p.strip, p.strips, "stacking group " + std::to_string(g.group->id));
             })) {
             setError(se);
@@ -522,18 +549,43 @@ bool runPipeline(const Session& session, const json& opts, const std::string& ou
     }
     cb.send(4, 0, 1, "writing master");
 
+    std::string masterFileName = "master.f32";
+    std::string masterType = "cfa";
+    json drizzleJson = json();
+    std::string backendUsedOut = masterOut.backendUsed;
+    std::string backendInfoOut = masterOut.backendInfo;
+    std::string methodOut = methodName;
     const std::string masterF32 = (fs::path(outDir) / "master.f32").string();
-    if (!writeFloat32(masterF32, masterOut.master.data(), masterOut.master.size(), err)) {
+    if (useDrizzle) {
+        masterFileName = "master_rgb.f32";
+        masterType = "rgb";
+        drizzleJson = {{"pixfrac", opts.value("drizzlePixfrac", 0.8)}, {"scale", 1.0},
+                       {"holes_r", drizzleOut.stats.holeFractionR}, {"holes_g", drizzleOut.stats.holeFractionG},
+                       {"holes_b", drizzleOut.stats.holeFractionB},
+                       {"mean_weight_r", drizzleOut.stats.meanWeightR},
+                       {"mean_weight_g", drizzleOut.stats.meanWeightG},
+                       {"mean_weight_b", drizzleOut.stats.meanWeightB},
+                       {"holes_filled", drizzleOut.stats.holesFilled}};
+        backendUsedOut = "cpu-drizzle";
+        backendInfoOut = "CPU pull drizzle";
+        methodOut = "drizzle";
+        const std::string masterRgb = (fs::path(outDir) / "master_rgb.f32").string();
+        if (!writeFloat32(masterRgb, drizzleOut.rgb.data(), drizzleOut.rgb.size(), err)) {
+            setError(err);
+            return false;
+        }
+    } else if (!writeFloat32(masterF32, masterOut.master.data(), masterOut.master.size(), err)) {
         setError(err);
         return false;
     }
     const double totalSec = secondsSince(tTotal);
     json meta;
-    std::string writeErr = buildMasterJson(session, gs, hdr, profile, exportMaxEdge, registerModel, methodName,
-                                           kappa, sp.iterations, pauseMs, backendToString(backend),
-                                           masterOut.backendUsed, masterOut.backendInfo, calibTotalSec, regSec,
+    std::string writeErr = buildMasterJson(session, gs, hdr, profile, exportMaxEdge, registerModel, methodOut,
+                                           kappa, sp.iterations, pauseMs, useDrizzle ? std::string("cpu") : backendToString(backend),
+                                           backendUsedOut, backendInfoOut, calibTotalSec, regSec,
                                            stackTotalSec, totalSec, frameReports, W, H, cfa,
-                                           (fs::path(outDir) / "master.f32").string(), meta);
+                                           (fs::path(outDir) / (useDrizzle ? "master_rgb.f32" : "master.f32")).string(), meta,
+                                           masterFileName, masterType, drizzleJson);
     if (!writeErr.empty()) {
         setError(writeErr);
         return false;
@@ -559,8 +611,8 @@ bool runPipeline(const Session& session, const json& opts, const std::string& ou
                   {"hdr", hdr},
                   {"profile", profile},
                   {"method", methodName},
-                  {"backend", masterOut.backendUsed},
-                  {"backendInfo", masterOut.backendInfo},
+                  {"backend", backendUsedOut},
+                  {"backendInfo", backendInfoOut},
                   {"groups", groupsSummary},
                   {"timings", {{"calibration_s", calibTotalSec}, {"registration_s", regSec},
                                {"stacking_s", stackTotalSec}, {"total_s", totalSec}}},
@@ -569,7 +621,7 @@ bool runPipeline(const Session& session, const json& opts, const std::string& ou
 }
 
 bool loadMasterMeta(const std::string& masterJsonPath, int& W, int& H, CfaPattern& cfa, float preMul[4],
-                    float rgbCam[3][4], int& flip, std::string& masterPath, std::string& err) {
+                    float rgbCam[3][4], int& flip, std::string& masterPath, bool& rgbMaster, std::string& err) {
     std::ifstream f(masterJsonPath);
     if (!f) {
         err = "cannot open " + masterJsonPath;
@@ -600,6 +652,7 @@ bool loadMasterMeta(const std::string& masterJsonPath, int& W, int& H, CfaPatter
                 rgbCam[y][x] = meta["rgbCam"][y][x].get<float>();
     }
     flip = meta.value("flip", 0);
+    rgbMaster = meta.value("master_type", std::string("cfa")) == "rgb";
     std::string mf = meta.value("master_file", std::string("master.f32"));
     fs::path mp = mf;
     if (mp.is_relative()) mp = fs::path(masterJsonPath).parent_path() / mp;
@@ -771,7 +824,8 @@ Java_ru_rawandroid_nativebridge_AstroNative_nativeDevelopInfo(JNIEnv* env, jobje
     CfaPattern cfa;
     float preMul[4], rgbCam[3][4];
     std::string masterPath, err;
-    if (!loadMasterMeta(jstr(env, masterJsonStr), W, H, cfa, preMul, rgbCam, flip, masterPath, err)) {
+    bool rgbMaster = false;
+    if (!loadMasterMeta(jstr(env, masterJsonStr), W, H, cfa, preMul, rgbCam, flip, masterPath, rgbMaster, err)) {
         setError(err);
         jint wh[2] = {0, 0};
         env->SetIntArrayRegion(out, 0, 2, wh);
@@ -800,12 +854,13 @@ Java_ru_rawandroid_nativebridge_AstroNative_nativeDevelopToBitmap(JNIEnv* env, j
         CfaPattern cfa;
         float preMul[4], rgbCam[3][4];
         std::string masterPath, err;
-        if (!loadMasterMeta(masterJson, W, H, cfa, preMul, rgbCam, flip, masterPath, err)) {
+        bool rgbMaster = false;
+        if (!loadMasterMeta(masterJson, W, H, cfa, preMul, rgbCam, flip, masterPath, rgbMaster, err)) {
             setError(err);
             return 1;
         }
         std::vector<float> master;
-        if (!readFloat32(masterPath, master, static_cast<size_t>(W) * H, err)) {
+        if (!readFloat32(masterPath, master, static_cast<size_t>(W) * H * (rgbMaster ? 3u : 1u), err)) {
             setError(err);
             return 1;
         }
@@ -835,7 +890,22 @@ Java_ru_rawandroid_nativebridge_AstroNative_nativeDevelopToBitmap(JNIEnv* env, j
         std::vector<uint8_t> rgba;
         int ow = 0, oh = 0;
         DevelopResult info;
-        if (!developMasterToRgba8(master, W, H, cfa, preMul, rgbCam, flip, dev, rgba, ow, oh, info, err)) {
+        if (rgbMaster) {
+            DevelopResult dr;
+            if (!developMasterRgb(master, W, H, preMul, rgbCam, flip, dev, dr, err)) {
+                setError(err);
+                return 1;
+            }
+            ow = dr.width; oh = dr.height;
+            rgba.resize(static_cast<size_t>(ow) * oh * 4);
+            for (size_t i = 0; i < static_cast<size_t>(ow) * oh; ++i) {
+                rgba[i * 4 + 0] = dr.rgb8[i * 3 + 0];
+                rgba[i * 4 + 1] = dr.rgb8[i * 3 + 1];
+                rgba[i * 4 + 2] = dr.rgb8[i * 3 + 2];
+                rgba[i * 4 + 3] = 255;
+            }
+            info = dr;
+        } else if (!developMasterToRgba8(master, W, H, cfa, preMul, rgbCam, flip, dev, rgba, ow, oh, info, err)) {
             setError(err);
             return 1;
         }
@@ -894,12 +964,13 @@ Java_ru_rawandroid_nativebridge_AstroNative_nativeAstroExportTiff(JNIEnv* env, j
         CfaPattern cfa;
         float preMul[4], rgbCam[3][4];
         std::string masterPath, err;
-        if (!loadMasterMeta(masterJson, W, H, cfa, preMul, rgbCam, flip, masterPath, err)) {
+        bool rgbMaster = false;
+        if (!loadMasterMeta(masterJson, W, H, cfa, preMul, rgbCam, flip, masterPath, rgbMaster, err)) {
             setError(err);
             return 1;
         }
         std::vector<float> master;
-        if (!readFloat32(masterPath, master, static_cast<size_t>(W) * H, err)) {
+        if (!readFloat32(masterPath, master, static_cast<size_t>(W) * H * (rgbMaster ? 3u : 1u), err)) {
             setError(err);
             return 1;
         }
@@ -929,7 +1000,15 @@ Java_ru_rawandroid_nativebridge_AstroNative_nativeAstroExportTiff(JNIEnv* env, j
         std::vector<uint16_t> rgb16;
         int ow = 0, oh = 0;
         DevelopResult info;
-        if (!developMasterToRgb16(master, W, H, cfa, preMul, rgbCam, flip, dev, rgb16, ow, oh, info, err)) {
+        if (rgbMaster) {
+            DevelopResult dr;
+            if (!developMasterRgb(master, W, H, preMul, rgbCam, flip, dev, dr, err)) {
+                setError(err);
+                return 1;
+            }
+            ow = dr.width; oh = dr.height;
+            rgb16 = std::move(dr.rgb16);
+        } else if (!developMasterToRgb16(master, W, H, cfa, preMul, rgbCam, flip, dev, rgb16, ow, oh, info, err)) {
             setError(err);
             return 1;
         }

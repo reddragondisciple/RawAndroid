@@ -112,9 +112,12 @@ object AstroSessionStore {
 
     private fun readInfo(dir: File): AstroSessionInfo? {
         val masterJson = File(dir, "master.json")
-        val masterBin = File(dir, "master.f32")
         val metaFile = File(dir, "session.json")
-        if (!masterJson.isFile || !masterBin.isFile || !metaFile.isFile) return null
+        if (!masterJson.isFile || !metaFile.isFile) return null
+        val masterName = runCatching { JSONObject(masterJson.readText()).optString("master_file", "master.f32") }
+            .getOrDefault("master.f32")
+        val masterBin = File(dir, masterName)
+        if (!masterBin.isFile) return null
         val meta = runCatching { JSONObject(metaFile.readText()) }.getOrNull() ?: return null
         val createdAt = meta.optLong("createdAtMs", dir.lastModified())
         return AstroSessionInfo(

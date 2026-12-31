@@ -105,7 +105,7 @@
     <string name="astro_profile_max">Maximum</string>
     <string name="astro_profile_fast_desc">Up to 15 lights, 8 calibration frames, 2× bin, mean, 2560 px output</string>
     <string name="astro_profile_standard_desc">All lights, full resolution, similarity, sigma-clipped mean</string>
-    <string name="astro_profile_max_desc">All lights, full resolution, poly2, sigma-clipped mean (2 iterations)</string>
+    <string name="astro_profile_max_desc">Full resolution, poly2, 2 sigma iterations; Bayer drizzle RGB master (CPU)</string>
     <string name="astro_backend_title">Compute backend</string>
     <string name="astro_method_title">Stacking method</string>
     <string name="astro_method_auto">Auto</string>

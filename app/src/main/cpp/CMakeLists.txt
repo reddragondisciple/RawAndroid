@@ -165,6 +165,7 @@ add_library(astro_engine SHARED
     "${ASTRO_CORE_DIR}/src/registration.cpp"
     "${ASTRO_CORE_DIR}/src/calibration.cpp"
     "${ASTRO_CORE_DIR}/src/stack.cpp"
+    "${ASTRO_CORE_DIR}/src/drizzle.cpp"
     "${ASTRO_CORE_DIR}/src/stack_vulkan.cpp"
     "${ASTRO_CORE_DIR}/src/stack_gles.cpp"
     "${ASTRO_CORE_DIR}/src/develop.cpp"

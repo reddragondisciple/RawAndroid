@@ -235,6 +235,7 @@ struct StackCliOptions {
     bool keepCache = false;
     bool quiet = false;
     bool drizzle = false;
+    bool drizzleSet = false;
     double drizzlePixfrac = 0.8;
     // Explicit-option tracking so profiles only fill unspecified values.
     bool limitSet = false, methodSet = false, kappaSet = false, iterationsSet = false;
@@ -242,6 +243,7 @@ struct StackCliOptions {
 };
 
 bool applyProfileDefaults(StackCliOptions& o, std::string& err) {
+    if (o.profile == "max" && !o.drizzleSet) o.drizzle = true;
     if (o.profile == "fast") {
         if (!o.limitSet) o.limit = 15;
         if (!o.methodSet) o.stack.method = StackMethod::Mean;
@@ -470,7 +472,7 @@ int doStack(const StackCliOptions& o) {
     t0 = std::chrono::steady_clock::now();
     StackResult sr;
     DrizzleResult dr;
-    const bool useDrizzle = o.drizzle;
+    bool useDrizzle = o.drizzle;
     int lastPct = -1;
     if (useDrizzle) {
         DrizzleParams dp;
@@ -499,6 +501,18 @@ int doStack(const StackCliOptions& o) {
         })) {
         std::cerr << "stacking failed: " << err << "\n";
         return 1;
+    }
+    if (useDrizzle) {
+        const double maxHole = std::max({dr.stats.holeFractionR, dr.stats.holeFractionG, dr.stats.holeFractionB});
+        if (maxHole > 0.05) {
+            std::cout << "drizzle: coverage too low (max holes " << (100.0 * maxHole)
+                      << "%), falling back to bicubic CFA stack\n";
+            useDrizzle = false;
+            if (!stackFrames(framesToStack, W, H, cset.cfa, o.stack, sr, err, {})) {
+                std::cerr << "stacking failed: " << err << "\n";
+                return 1;
+            }
+        }
     }
     const double stackSec = secondsSince(t0);
     if (useDrizzle) {
@@ -1011,7 +1025,7 @@ int cmdStack(const std::vector<std::string>& args) {
             o.backendSet = true;
         }
         else if (a == "--keep-cache") o.keepCache = true;
-        else if (a == "--drizzle") o.drizzle = true;
+        else if (a == "--drizzle") { o.drizzle = true; o.drizzleSet = true; }
         else if (a == "--drizzle-pixfrac") { double v; if (!parseDouble(need("--drizzle-pixfrac"), v)) return 2; o.drizzlePixfrac = v; }
         else if (a == "--quiet") o.quiet = true;
         else if (a.rfind("--", 0) != 0 && o.manifest.empty()) o.manifest = a;
@@ -1208,7 +1222,7 @@ int cmdRun(const std::vector<std::string>& args) {
             so.backendSet = true;
         }
         else if (a == "--keep-cache") so.keepCache = true;
-        else if (a == "--drizzle") so.drizzle = true;
+        else if (a == "--drizzle") { so.drizzle = true; so.drizzleSet = true; }
         else if (a == "--drizzle-pixfrac") { double v; if (!parseDouble(need("--drizzle-pixfrac"), v)) return 2; so.drizzlePixfrac = v; }
         else if (a == "--wb") dopt.dev.wb = need("--wb");
         else if (a == "--stretch") dopt.dev.stretch = need("--stretch");

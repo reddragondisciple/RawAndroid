@@ -281,7 +281,7 @@ private fun AstroSetupView(
                 val totalCacheFrames = selectedLights + calibFrames
                 val fast = controller.profile == "fast"
                 val perFrameMb = if (fast) 12 else 48
-                val masterMb = if (fast) 24 else 97
+                val masterMb = if (fast) 24 else if (controller.profile == "max") 278 else 97
                 val cacheMb = totalCacheFrames * perFrameMb + masterMb
                 val backendFactor = if (controller.backend == "cpu") 1.6 else 1.0
                 val medianFactor = if (controller.method == "median") 1.5 else 1.0

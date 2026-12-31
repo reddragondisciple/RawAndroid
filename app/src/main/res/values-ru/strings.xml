@@ -105,7 +105,7 @@
     <string name="astro_profile_max">Максимум</string>
     <string name="astro_profile_fast_desc">До 15 лайтов, 8 калибровочных, bin 2×, mean, выход 2560 px</string>
     <string name="astro_profile_standard_desc">Все лайты, полное разрешение, similarity, sigma-clipped mean</string>
-    <string name="astro_profile_max_desc">Все лайты, полное разрешение, poly2, sigma-clipped mean (2 итерации)</string>
+    <string name="astro_profile_max_desc">Полное разрешение, poly2, 2 итерации sigma; Bayer drizzle RGB-мастер (CPU)</string>
     <string name="astro_backend_title">Вычислительный бэкенд</string>
     <string name="astro_method_title">Метод сложения</string>
     <string name="astro_method_auto">Авто</string>
