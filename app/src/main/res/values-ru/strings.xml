@@ -1,0 +1,182 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">RAW Converter</string>
+
+    <!-- Home -->
+    <string name="home_tagline">Конвертер RAW и фоторедактор</string>
+    <string name="home_open_title">Открыть RAW</string>
+    <string name="home_open_subtitle">CR2, CR3, NEF, ARW, DNG, RAF, ORF, RW2, PEF и другие</string>
+    <string name="home_batch_title">Пакетная обработка</string>
+    <string name="home_batch_subtitle">Конвертируйте несколько RAW с одинаковыми настройками</string>
+    <string name="home_recent">Недавние</string>
+    <string name="home_remove_recent">Убрать из недавних</string>
+    <string name="home_astro_title">Астрофото</string>
+    <string name="home_astro_badge">Бета</string>
+    <string name="home_astro_subtitle">Автоматическая калибровка и сложение лайтов, дарков и флэтов</string>
+    <string name="home_astro_dialog_body">Автоматическая обработка астрофотографий появится в следующих версиях:\n\n• загрузка серий лайтов, дарков, флэтов и биасов;\n• калибровка и коррекция горячих пикселей;\n• выравнивание по звёздам и сложение;\n• удаление градиентов фона;\n• маска «земля/пейзаж» для ночных снимков;\n• ручная настройка параметров сложения и растяжки.\n\nРедактор и движок конвертации уже готовы к этому; стеккинг добавим на следующем этапе.</string>
+    <string name="home_close">Закрыть</string>
+    <string name="home_footer">Работает на %1$s</string>
+
+    <!-- Common -->
+    <string name="cd_back">Назад</string>
+
+    <!-- Editor -->
+    <string name="editor_loading">Декодирование RAW…</string>
+    <string name="editor_error_title">Не удалось открыть RAW</string>
+    <string name="editor_compare">До/После</string>
+    <string name="editor_info">Информация о файле</string>
+    <string name="editor_original_badge">Оригинал</string>
+    <string name="editor_export">Экспорт</string>
+    <string name="editor_export_title">Экспорт</string>
+    <string name="editor_quality">Качество</string>
+    <string name="editor_export_action">Экспортировать</string>
+    <string name="editor_exporting">Экспорт…</string>
+    <string name="editor_cancel">Отмена</string>
+    <string name="editor_saved">Сохранено в Pictures/RAW Converter: %1$s</string>
+    <string name="editor_export_failed">Ошибка экспорта: %1$s</string>
+    <string name="editor_auto">Авто</string>
+    <string name="editor_reset">Сброс</string>
+
+    <!-- Adjustment categories and parameters -->
+    <string name="tab_light">Свет</string>
+    <string name="tab_color">Цвет</string>
+    <string name="tab_detail">Детали</string>
+    <string name="param_exposure">Экспозиция</string>
+    <string name="param_contrast">Контраст</string>
+    <string name="param_highlights">Света</string>
+    <string name="param_shadows">Тени</string>
+    <string name="param_whites">Белые</string>
+    <string name="param_blacks">Чёрные</string>
+    <string name="param_temperature">Температура</string>
+    <string name="param_tint">Оттенок</string>
+    <string name="param_saturation">Насыщенность</string>
+    <string name="param_vibrance">Сочность</string>
+    <string name="param_sharpen">Резкость</string>
+    <string name="param_nr_luma">Шум: яркость</string>
+    <string name="param_nr_chroma">Шум: цвет</string>
+    <string name="wb_as_shot">Как снято</string>
+    <string name="wb_auto">Авто</string>
+    <string name="wb_daylight">Дневной</string>
+    <string name="wb_cloudy">Облачно</string>
+    <string name="wb_shade">Тень</string>
+    <string name="wb_tungsten">Лампа накаливания</string>
+    <string name="wb_fluorescent">Люминесцентный</string>
+
+    <!-- File info dialog -->
+    <string name="meta_title">Информация о файле</string>
+    <string name="meta_camera">Камера</string>
+    <string name="meta_lens">Объектив</string>
+    <string name="meta_exposure">Параметры съёмки</string>
+    <string name="meta_date">Дата</string>
+    <string name="meta_size">Размер</string>
+    <string name="meta_raw">RAW-кадр</string>
+    <string name="meta_engine">Движок</string>
+    <string name="meta_none">—</string>
+    <string name="meta_close">Закрыть</string>
+
+    <!-- Batch -->
+    <string name="batch_title">Пакетная обработка</string>
+    <string name="batch_files_count">Файлов: %1$d</string>
+    <string name="batch_preview_loading">Декодирование…</string>
+    <string name="batch_preview_failed">Ошибка предпросмотра: %1$s</string>
+    <string name="batch_settings_hint">Нажмите на файл ниже для предпросмотра. Одни и те же настройки применяются ко всем файлам.</string>
+    <string name="batch_convert">Обработать файлы (%1$d)</string>
+    <string name="batch_converting">Обработка %1$d из %2$d…</string>
+    <string name="batch_done">Готово: %1$d, ошибок: %2$d</string>
+    <string name="batch_status_pending">Ожидает</string>
+    <string name="batch_status_processing">Обработка…</string>
+    <string name="batch_status_done">Сохранено</string>
+    <string name="batch_status_failed">Ошибка: %1$s</string>
+
+    <!-- Astrophotography (astro mode) -->
+    <string name="astro_title">Астрофото</string>
+    <string name="astro_subtitle">Калибровка, регистрация по звёздам и сложение RAW-кадров</string>
+    <string name="astro_select_files">Выбрать RAW-файлы</string>
+    <string name="astro_select_hint">Выберите лайты, дарки и флэты одной сессии. Роли определяются автоматически по EXIF и статистике кадров; при необходимости их можно исправить ниже.</string>
+    <string name="astro_analyzing">Анализ кадров…</string>
+    <string name="astro_change_files">Изменить файлы</string>
+    <string name="astro_summary">Файлов: %1$d · лайтов %2$d · дарков %3$d · флэтов %4$d · биасов %5$d</string>
+    <string name="astro_groups_title">Группы экспозиций</string>
+    <string name="astro_groups_hint">Нажмите, чтобы выбрать. Несколько групп складываются в одну канву и смешиваются как HDR.</string>
+    <string name="astro_groups_count">%1$d кадров</string>
+    <string name="astro_profile_title">Профиль обработки</string>
+    <string name="astro_profile_fast">Быстро</string>
+    <string name="astro_profile_standard">Стандарт</string>
+    <string name="astro_profile_max">Максимум</string>
+    <string name="astro_profile_fast_desc">До 15 лайтов, 8 калибровочных, bin 2×, mean, выход 2560 px</string>
+    <string name="astro_profile_standard_desc">Все лайты, полное разрешение, similarity, sigma-clipped mean</string>
+    <string name="astro_profile_max_desc">Все лайты, полное разрешение, poly2, sigma-clipped mean (2 итерации)</string>
+    <string name="astro_backend_title">Вычислительный бэкенд</string>
+    <string name="astro_method_title">Метод сложения</string>
+    <string name="astro_method_auto">Авто</string>
+    <string name="astro_method_mean">Mean</string>
+    <string name="astro_method_sigma">Sigma</string>
+    <string name="astro_method_median">Median</string>
+    <string name="astro_method_note">Median считается на CPU (GPU-медиана пока не реализована); «Авто» для median переключается на CPU.</string>
+    <string name="astro_roles_title">Кадры и роли</string>
+    <string name="astro_roles_hint">Нажмите на роль, чтобы переключить: Lights → Darks → Flats → Bias → Исключён.</string>
+    <string name="astro_role_lights">Лайты</string>
+    <string name="astro_role_darks">Дарки</string>
+    <string name="astro_role_flats">Флэты</string>
+    <string name="astro_role_bias">Биасы</string>
+    <string name="astro_role_exclude">Исключён</string>
+    <string name="astro_start">Обработать</string>
+    <string name="astro_no_lights">Нужен хотя бы один кадр Lights.</string>
+    <string name="astro_processing_title">Обработка</string>
+    <string name="astro_stage_calibration">Калибровка</string>
+    <string name="astro_stage_registration">Регистрация по звёздам</string>
+    <string name="astro_stage_stacking">Сложение</string>
+    <string name="astro_stage_hdr">HDR-смешивание</string>
+    <string name="astro_stage_finishing">Завершение</string>
+    <string name="astro_processing_background">Экран можно закрыть: обработка продолжится в фоне, прогресс виден в уведомлении.</string>
+    <string name="astro_cancel">Отмена</string>
+    <string name="astro_cancelled">Обработка отменена</string>
+    <string name="astro_cancelling">Отмена…</string>
+    <string name="astro_failed_title">Ошибка обработки</string>
+    <string name="astro_ok">ОК</string>
+    <string name="astro_new_session">Новая сессия</string>
+    <string name="astro_thermal_warning">Устройство нагревается — возможна задержка из-за троттлинга. Отключите зарядку или дайте устройству остыть.</string>
+    <string name="astro_result_title">Результат</string>
+    <string name="astro_result_info">%1$s · кадров: %2$d · %3$s · %4$s</string>
+    <string name="astro_wb_title">Баланс белого</string>
+    <string name="astro_wb_neutral">Нейтральный фон</string>
+    <string name="astro_wb_camera">Камерный WB</string>
+    <string name="astro_wb_none">Без WB</string>
+    <string name="astro_stretch_title">Растяжка</string>
+    <string name="astro_stretch_auto">Asinh (авто)</string>
+    <string name="astro_stretch_linear">Линейная</string>
+    <string name="astro_asinh">Asinh K</string>
+    <string name="astro_mtf">Баланс MTF</string>
+    <string name="astro_dbe">Убрать градиент (DBE)</string>
+    <string name="astro_tiff">TIFF 16 бит</string>
+    <string name="astro_tiff_note">16-битный несжатый TIFF с текущими настройками (для standard/max — полное разрешение).</string>
+    <string name="astro_preview_rendering">Рендер превью…</string>
+    <string name="astro_notif_title">Астрофото</string>
+    <string name="astro_notif_channel">Обработка астрофото</string>
+    <string name="astro_notif_channel_desc">Прогресс калибровки, регистрации и сложения</string>
+
+    <string name="astro_ghs_d">Фактор растяжки GHS D</string>
+    <string name="astro_ghs_sp">Точка симметрии GHS SP</string>
+    <string name="astro_ghs_b">Локальная интенсивность GHS b</string>
+    <string name="astro_masks_panel">Маски и детализация</string>
+    <string name="astro_show_masks">Показать маски</string>
+    <string name="astro_sharpen_galaxy">Резкость галактики</string>
+    <string name="astro_sharpen_wide">Контраст деталей</string>
+    <string name="astro_local_contrast">Локальный контраст</string>
+    <string name="astro_star_sharpen">Резкость звёзд</string>
+    <string name="astro_mask_sensitivity">Чувствительность маски</string>
+    <string name="astro_luma_denoise">Шумодав фона</string>
+    <string name="astro_chroma_denoise">Шумодав цвета</string>
+    <string name="astro_saturation">Насыщенность</string>
+    <string name="astro_mask_legend_title">Маски (предпросмотр)</string>
+    <string name="astro_mask_legend_galaxy">зелёный — галактика/туманности: резкость, локальный контраст, без шумодава неба</string>
+    <string name="astro_mask_legend_stars">синий — яркие звёзды: резкость звёзд</string>
+    <string name="astro_mask_legend_sky">без подсветки — небо: шумодав фона; шумодав цвета и насыщенность — ко всему кадру</string>
+    <string name="astro_estimate_title">Оценка времени и кэша</string>
+    <string name="astro_estimate_text">Ориентировочно ~%1$d с; временный кэш калибровки ~%2$d МБ (очищается после сложения), мастер сессии ~%3$d МБ (хранится до 3 сессий).</string>
+    <string name="astro_saved_title">Сохранённые сессии</string>
+    <string name="astro_saved_empty">Пока нет сохранённых сессий</string>
+    <string name="astro_saved_summary">Сохранено %1$d из %2$d; занято %3$d МБ</string>
+    <string name="astro_saved_open">Открыть</string>
+    <string name="astro_saved_delete">Удалить</string>
+</resources>

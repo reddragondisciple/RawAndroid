@@ -1,0 +1,182 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">RAW Converter</string>
+
+    <!-- Home -->
+    <string name="home_tagline">RAW converter &amp; photo editor</string>
+    <string name="home_open_title">Open RAW</string>
+    <string name="home_open_subtitle">CR2, CR3, NEF, ARW, DNG, RAF, ORF, RW2, PEF and more</string>
+    <string name="home_batch_title">Batch conversion</string>
+    <string name="home_batch_subtitle">Convert several RAW files with the same settings</string>
+    <string name="home_recent">Recent</string>
+    <string name="home_remove_recent">Remove from recent</string>
+    <string name="home_astro_title">Astrophotography</string>
+    <string name="home_astro_badge">Beta</string>
+    <string name="home_astro_subtitle">Automatic calibration and stacking of lights, darks and flats</string>
+    <string name="home_astro_dialog_body">Automatic astrophotography processing is planned for a future version:\n\n• loading sets of lights, darks, flats and bias frames;\n• calibration and hot-pixel correction;\n• star alignment and stacking;\n• background gradient removal;\n• optional landscape (ground) masking for nightscapes;\n• manual tuning of stacking and stretch settings.\n\nThe editor and conversion engine are ready for it; stacking will be added in the next stage.</string>
+    <string name="home_close">Close</string>
+    <string name="home_footer">Powered by %1$s</string>
+
+    <!-- Common -->
+    <string name="cd_back">Back</string>
+
+    <!-- Editor -->
+    <string name="editor_loading">Decoding RAW…</string>
+    <string name="editor_error_title">Could not open RAW</string>
+    <string name="editor_compare">Before/After</string>
+    <string name="editor_info">File info</string>
+    <string name="editor_original_badge">Original</string>
+    <string name="editor_export">Export</string>
+    <string name="editor_export_title">Export</string>
+    <string name="editor_quality">Quality</string>
+    <string name="editor_export_action">Export</string>
+    <string name="editor_exporting">Exporting…</string>
+    <string name="editor_cancel">Cancel</string>
+    <string name="editor_saved">Saved to Pictures/RAW Converter: %1$s</string>
+    <string name="editor_export_failed">Export failed: %1$s</string>
+    <string name="editor_auto">Auto</string>
+    <string name="editor_reset">Reset</string>
+
+    <!-- Adjustment categories and parameters -->
+    <string name="tab_light">Light</string>
+    <string name="tab_color">Color</string>
+    <string name="tab_detail">Detail</string>
+    <string name="param_exposure">Exposure</string>
+    <string name="param_contrast">Contrast</string>
+    <string name="param_highlights">Highlights</string>
+    <string name="param_shadows">Shadows</string>
+    <string name="param_whites">Whites</string>
+    <string name="param_blacks">Blacks</string>
+    <string name="param_temperature">Temperature</string>
+    <string name="param_tint">Tint</string>
+    <string name="param_saturation">Saturation</string>
+    <string name="param_vibrance">Vibrance</string>
+    <string name="param_sharpen">Sharpening</string>
+    <string name="param_nr_luma">Luminance NR</string>
+    <string name="param_nr_chroma">Color NR</string>
+    <string name="wb_as_shot">As shot</string>
+    <string name="wb_auto">Auto</string>
+    <string name="wb_daylight">Daylight</string>
+    <string name="wb_cloudy">Cloudy</string>
+    <string name="wb_shade">Shade</string>
+    <string name="wb_tungsten">Tungsten</string>
+    <string name="wb_fluorescent">Fluorescent</string>
+
+    <!-- File info dialog -->
+    <string name="meta_title">File info</string>
+    <string name="meta_camera">Camera</string>
+    <string name="meta_lens">Lens</string>
+    <string name="meta_exposure">Exposure</string>
+    <string name="meta_date">Date</string>
+    <string name="meta_size">Output size</string>
+    <string name="meta_raw">RAW frame</string>
+    <string name="meta_engine">Engine</string>
+    <string name="meta_none">—</string>
+    <string name="meta_close">Close</string>
+
+    <!-- Batch -->
+    <string name="batch_title">Batch conversion</string>
+    <string name="batch_files_count">Files: %1$d</string>
+    <string name="batch_preview_loading">Decoding…</string>
+    <string name="batch_preview_failed">Preview failed: %1$s</string>
+    <string name="batch_settings_hint">Tap a file below to preview it. The same settings are applied to all files.</string>
+    <string name="batch_convert">Convert files (%1$d)</string>
+    <string name="batch_converting">Converting %1$d of %2$d…</string>
+    <string name="batch_done">Done: %1$d, failed: %2$d</string>
+    <string name="batch_status_pending">Pending</string>
+    <string name="batch_status_processing">Processing…</string>
+    <string name="batch_status_done">Saved</string>
+    <string name="batch_status_failed">Failed: %1$s</string>
+
+    <!-- Astrophotography (astro mode) -->
+    <string name="astro_title">Astrophotography</string>
+    <string name="astro_subtitle">Calibration, star registration and stacking of RAW frames</string>
+    <string name="astro_select_files">Select RAW files</string>
+    <string name="astro_select_hint">Pick lights, darks and flats from one session. Roles are detected automatically from EXIF and frame statistics and can be corrected below.</string>
+    <string name="astro_analyzing">Analyzing frames…</string>
+    <string name="astro_change_files">Change files</string>
+    <string name="astro_summary">Files: %1$d · lights %2$d · darks %3$d · flats %4$d · bias %5$d</string>
+    <string name="astro_groups_title">Exposure groups</string>
+    <string name="astro_groups_hint">Tap to select. Multiple groups are stacked into one canvas and blended as HDR.</string>
+    <string name="astro_groups_count">%1$d frames</string>
+    <string name="astro_profile_title">Processing profile</string>
+    <string name="astro_profile_fast">Fast</string>
+    <string name="astro_profile_standard">Standard</string>
+    <string name="astro_profile_max">Maximum</string>
+    <string name="astro_profile_fast_desc">Up to 15 lights, 8 calibration frames, 2× bin, mean, 2560 px output</string>
+    <string name="astro_profile_standard_desc">All lights, full resolution, similarity, sigma-clipped mean</string>
+    <string name="astro_profile_max_desc">All lights, full resolution, poly2, sigma-clipped mean (2 iterations)</string>
+    <string name="astro_backend_title">Compute backend</string>
+    <string name="astro_method_title">Stacking method</string>
+    <string name="astro_method_auto">Auto</string>
+    <string name="astro_method_mean">Mean</string>
+    <string name="astro_method_sigma">Sigma</string>
+    <string name="astro_method_median">Median</string>
+    <string name="astro_method_note">Median is computed on the CPU (GPU median is not implemented yet); Auto falls back to CPU for median.</string>
+    <string name="astro_roles_title">Frames and roles</string>
+    <string name="astro_roles_hint">Tap a role to cycle: Lights → Darks → Flats → Bias → Excluded.</string>
+    <string name="astro_role_lights">Lights</string>
+    <string name="astro_role_darks">Darks</string>
+    <string name="astro_role_flats">Flats</string>
+    <string name="astro_role_bias">Bias</string>
+    <string name="astro_role_exclude">Excluded</string>
+    <string name="astro_start">Process</string>
+    <string name="astro_no_lights">At least one Lights frame is required.</string>
+    <string name="astro_processing_title">Processing</string>
+    <string name="astro_stage_calibration">Calibrating</string>
+    <string name="astro_stage_registration">Registering stars</string>
+    <string name="astro_stage_stacking">Stacking</string>
+    <string name="astro_stage_hdr">Blending HDR</string>
+    <string name="astro_stage_finishing">Finishing up</string>
+    <string name="astro_processing_background">You can leave this screen: processing continues in the background with a notification.</string>
+    <string name="astro_cancel">Cancel</string>
+    <string name="astro_cancelled">Processing cancelled</string>
+    <string name="astro_cancelling">Cancelling…</string>
+    <string name="astro_failed_title">Processing failed</string>
+    <string name="astro_ok">OK</string>
+    <string name="astro_new_session">New session</string>
+    <string name="astro_thermal_warning">Device is warm — performance may be throttled. Consider unplugging or letting the device cool.</string>
+    <string name="astro_result_title">Result</string>
+    <string name="astro_result_info">%1$s · %2$d frames · %3$s · %4$s</string>
+    <string name="astro_wb_title">White balance</string>
+    <string name="astro_wb_neutral">Background neutral</string>
+    <string name="astro_wb_camera">Camera WB</string>
+    <string name="astro_wb_none">None</string>
+    <string name="astro_stretch_title">Stretch</string>
+    <string name="astro_stretch_auto">Asinh (auto)</string>
+    <string name="astro_stretch_linear">Linear</string>
+    <string name="astro_asinh">Asinh K</string>
+    <string name="astro_mtf">MTF balance</string>
+    <string name="astro_dbe">Remove gradient (DBE)</string>
+    <string name="astro_tiff">TIFF 16 bit</string>
+    <string name="astro_tiff_note">16-bit uncompressed TIFF at current settings (preview max edge is not applied to standard/max).</string>
+    <string name="astro_preview_rendering">Rendering preview…</string>
+    <string name="astro_notif_title">Astrophotography</string>
+    <string name="astro_notif_channel">Astro processing</string>
+    <string name="astro_notif_channel_desc">Progress of calibration, registration and stacking</string>
+
+    <string name="astro_ghs_d">GHS stretch factor D</string>
+    <string name="astro_ghs_sp">GHS symmetry point SP</string>
+    <string name="astro_ghs_b">GHS local intensity b</string>
+    <string name="astro_masks_panel">Masks &amp; detail</string>
+    <string name="astro_show_masks">Show masks</string>
+    <string name="astro_sharpen_galaxy">Galaxy sharpening</string>
+    <string name="astro_sharpen_wide">Detail contrast</string>
+    <string name="astro_local_contrast">Local contrast</string>
+    <string name="astro_star_sharpen">Star sharpening</string>
+    <string name="astro_mask_sensitivity">Mask sensitivity</string>
+    <string name="astro_luma_denoise">Background denoise</string>
+    <string name="astro_chroma_denoise">Chroma denoise</string>
+    <string name="astro_saturation">Saturation</string>
+    <string name="astro_mask_legend_title">Masks (preview)</string>
+    <string name="astro_mask_legend_galaxy">green — galaxy/nebula: sharpening, local contrast, raw luma (no sky denoise)</string>
+    <string name="astro_mask_legend_stars">blue — bright stars: star sharpening</string>
+    <string name="astro_mask_legend_sky">untinted — sky: background denoise; chroma denoise/saturation apply to the whole frame</string>
+    <string name="astro_estimate_title">Time &amp; cache estimate</string>
+    <string name="astro_estimate_text">Roughly ~%1$d s; temporary calibration cache ~%2$d MB (cleaned after stacking), saved session master ~%3$d MB (up to 3 sessions).</string>
+    <string name="astro_saved_title">Saved sessions</string>
+    <string name="astro_saved_empty">No saved sessions yet</string>
+    <string name="astro_saved_summary">Saved %1$d of %2$d; %3$d MB used</string>
+    <string name="astro_saved_open">Open</string>
+    <string name="astro_saved_delete">Delete</string>
+</resources>
