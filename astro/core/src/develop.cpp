@@ -477,6 +477,199 @@ BackgroundModel fitBackground(const std::vector<float>& master, int W, int H, co
     return model;
 }
 
+// DBE background model for a linear RGB drizzle master (3 channels, every
+// pixel has a value in each channel). Same robust polynomial + 25x17 local
+// node grid with joint channel rejection and harmonic fill as the CFA version.
+BackgroundModel fitBackgroundRgb(const float* rgb, int W, int H) {
+    BackgroundModel model;
+    model.W = W;
+    model.H = H;
+    struct Pt { double nx, ny, v; };
+    const int tile = std::max(48, std::min(W, H) / 20);
+    const int step = std::max(3, tile / 24);
+    const int xm = std::max(3, std::min(14, std::min(W, H) / 200));
+    const int ym = xm;
+    const int NX = (W >= 96 && H >= 64) ? std::min(kGridNX, std::max(5, W / 64)) : 0;
+    const int NY = (W >= 96 && H >= 64) ? std::min(kGridNY, std::max(5, H / 64)) : 0;
+    if (NX >= 2 && NY >= 2) {
+        const double sx = (W - 1 - 2.0 * xm) / (NX - 1);
+        const double sy = (H - 1 - 2.0 * ym) / (NY - 1);
+        model.gx.resize(NX);
+        model.gy.resize(NY);
+        for (int i = 0; i < NX; ++i) model.gx[i] = xm + i * sx;
+        for (int j = 0; j < NY; ++j) model.gy[j] = ym + j * sy;
+    }
+    const int nNodes = (NX >= 2 && NY >= 2) ? NX * NY : 0;
+    std::vector<double> rawNodes[4], polyNodes[4];
+    std::vector<uint8_t> haveNode[4];
+    double thrNodeCh[4] = {0.0012, 0.0012, 0.0012, 0.0012};
+    bool any = false;
+    for (int ch = 0; ch < 3; ++ch) {
+        std::vector<Pt> pts;
+        for (int y0 = 0; y0 < H; y0 += tile) {
+            const int y1 = std::min(H, y0 + tile);
+            for (int x0 = 0; x0 < W; x0 += tile) {
+                const int x1 = std::min(W, x0 + tile);
+                std::vector<float> vals;
+                for (int y = y0; y < y1; y += step) {
+                    for (int x = x0; x < x1; x += step) {
+                        const float v = rgb[(static_cast<size_t>(y) * W + x) * 3 + ch];
+                        if (std::isnan(v) || v <= 0.00005f || v > 0.7f) continue;
+                        vals.push_back(v);
+                    }
+                }
+                if (vals.size() < 6) continue;
+                const double med = percentile(vals, 0.5);
+                const double cx = 0.5 * (x0 + x1 - 1);
+                const double cy = 0.5 * (y0 + y1 - 1);
+                pts.push_back({(cx - 0.5 * (W - 1)) / (0.5 * W), (cy - 0.5 * (H - 1)) / (0.5 * H), med});
+            }
+        }
+        if (pts.size() < static_cast<size_t>(kBgTerms + 2)) continue;
+        auto fit = [&](const std::vector<Pt>& use, double coef[kBgTerms]) -> bool {
+            if (use.size() < static_cast<size_t>(kBgTerms + 1)) return false;
+            std::vector<double> A(kBgTerms * kBgTerms, 0.0), b(kBgTerms, 0.0);
+            for (const Pt& p : use) {
+                double t[kBgTerms];
+                buildBgTerms(p.nx, p.ny, t);
+                for (int i = 0; i < kBgTerms; ++i) {
+                    b[i] += t[i] * p.v;
+                    for (int j = 0; j < kBgTerms; ++j) A[i * kBgTerms + j] += t[i] * t[j];
+                }
+            }
+            double trace = 0.0;
+            for (int i = 0; i < kBgTerms; ++i) trace += A[i * kBgTerms + i];
+            for (int i = 0; i < kBgTerms; ++i) A[i * kBgTerms + i] += trace * 1e-10;
+            if (!solveDense(A, b, kBgTerms)) return false;
+            for (int i = 0; i < kBgTerms; ++i) coef[i] = b[i];
+            return true;
+        };
+        double coef[kBgTerms] = {};
+        if (!fit(pts, coef)) continue;
+        std::vector<double> signedResid(pts.size());
+        std::vector<float> absRes(pts.size());
+        for (size_t i = 0; i < pts.size(); ++i) {
+            double t[kBgTerms];
+            buildBgTerms(pts[i].nx, pts[i].ny, t);
+            double pred = 0.0;
+            for (int k = 0; k < kBgTerms; ++k) pred += coef[k] * t[k];
+            signedResid[i] = pts[i].v - pred;
+            absRes[i] = static_cast<float>(std::fabs(signedResid[i]));
+        }
+        const double mad = percentile(absRes, 0.5);
+        const double thr = std::max(2.5 * 1.4826 * mad, 0.0005);
+        std::vector<Pt> inliers;
+        for (size_t i = 0; i < pts.size(); ++i)
+            if (signedResid[i] <= thr) inliers.push_back(pts[i]);
+        double coef2[kBgTerms] = {};
+        if (inliers.size() >= static_cast<size_t>(kBgTerms + 2) && fit(inliers, coef2))
+            for (int i = 0; i < kBgTerms; ++i) coef[i] = coef2[i];
+        for (int i = 0; i < kBgTerms; ++i) model.coef[ch][i] = coef[i];
+
+        std::vector<float> residuals;
+        residuals.reserve(static_cast<size_t>(W / 6 + 1) * static_cast<size_t>(H / 6 + 1));
+        for (int y = 0; y < H; y += 3) {
+            for (int x = 0; x < W; x += 3) {
+                const float raw = rgb[(static_cast<size_t>(y) * W + x) * 3 + ch];
+                if (std::isnan(raw)) continue;
+                residuals.push_back(static_cast<float>(raw - model.evalPoly(x, y, ch)));
+            }
+        }
+        if (!residuals.empty()) model.offset[ch] = percentile(residuals, 0.5);
+
+        if (NX >= 2 && NY >= 2) {
+            const double sx = model.gx[1] - model.gx[0];
+            const double sy = model.gy[1] - model.gy[0];
+            rawNodes[ch].assign(nNodes, 0.0);
+            polyNodes[ch].assign(nNodes, 0.0);
+            haveNode[ch].assign(nNodes, 0);
+            std::vector<double> resNode(nNodes, 0.0);
+            for (int j = 0; j < NY; ++j) {
+                for (int i = 0; i < NX; ++i) {
+                    const int idx = j * NX + i;
+                    const double nx = model.gx[i], ny = model.gy[j];
+                    const bool bx = (i == 0 || i == NX - 1);
+                    const bool by = (j == 0 || j == NY - 1);
+                    const int cx = static_cast<int>(std::lround(nx));
+                    const int cy = static_cast<int>(std::lround(ny));
+                    const int hx = bx ? xm : static_cast<int>(std::min(36.0, sx * 0.42));
+                    const int hy = by ? ym : static_cast<int>(std::min(36.0, sy * 0.42));
+                    const int x0 = bx ? (i == 0 ? 0 : W - 1 - 2 * xm) : std::max(0, cx - hx);
+                    const int x1 = bx ? (i == 0 ? std::min(W, 2 * xm + 1) : W) : std::min(W, cx + hx + 1);
+                    const int y0 = by ? (j == 0 ? 0 : H - 1 - 2 * ym) : std::max(0, cy - hy);
+                    const int y1 = by ? (j == 0 ? std::min(H, 2 * ym + 1) : H) : std::min(H, cy + hy + 1);
+                    std::vector<float> vals;
+                    vals.reserve(static_cast<size_t>(std::max(0, x1 - x0)) * static_cast<size_t>(std::max(0, y1 - y0)) + 16);
+                    for (int y = y0; y < y1; ++y) {
+                        for (int x = x0; x < x1; ++x) {
+                            const float v = rgb[(static_cast<size_t>(y) * W + x) * 3 + ch];
+                            if (std::isnan(v) || v <= 0.00002f || v > 0.7f) continue;
+                            vals.push_back(v);
+                        }
+                    }
+                    polyNodes[ch][idx] = std::max(0.0, model.evalPoly(nx, ny, ch));
+                    if (vals.size() >= 8) {
+                        rawNodes[ch][idx] = percentile(vals, 0.5);
+                        haveNode[ch][idx] = 1;
+                        resNode[idx] = rawNodes[ch][idx] - polyNodes[ch][idx];
+                    }
+                }
+            }
+            std::vector<float> absResNode;
+            for (int idx = 0; idx < nNodes; ++idx)
+                if (haveNode[ch][idx]) absResNode.push_back(static_cast<float>(std::fabs(resNode[idx])));
+            double madNode = 0.0005;
+            if (!absResNode.empty()) madNode = 1.4826 * percentile(absResNode, 0.5);
+            thrNodeCh[ch] = std::max(3.5 * madNode, 0.0012);
+        }
+        any = true;
+    }
+    if (nNodes > 0) {
+        std::vector<uint8_t> valid(nNodes, 1);
+        for (int idx = 0; idx < nNodes; ++idx) {
+            for (int ch = 0; ch < 3; ++ch) {
+                if (rawNodes[ch].empty() || !haveNode[ch][idx]) { valid[idx] = 0; break; }
+                if (rawNodes[ch][idx] - polyNodes[ch][idx] > thrNodeCh[ch]) { valid[idx] = 0; break; }
+            }
+        }
+        int validCount = 0;
+        for (uint8_t v : valid) validCount += v;
+        if (validCount < 6) std::fill(valid.begin(), valid.end(), 1);
+        for (int ch = 0; ch < 3; ++ch) {
+            if (rawNodes[ch].empty()) continue;
+            std::vector<double> g(nNodes, 0.0);
+            for (int idx = 0; idx < nNodes; ++idx)
+                g[idx] = valid[idx] ? rawNodes[ch][idx] : polyNodes[ch][idx];
+            for (int it = 0; it < 400; ++it) {
+                double maxDiff = 0.0;
+                for (int j = 0; j < NY; ++j) {
+                    for (int i = 0; i < NX; ++i) {
+                        const int idx = j * NX + i;
+                        if (valid[idx]) continue;
+                        double sum = 0.0; int cnt = 0;
+                        if (i > 0) { sum += g[idx - 1]; ++cnt; }
+                        if (i + 1 < NX) { sum += g[idx + 1]; ++cnt; }
+                        if (j > 0) { sum += g[idx - NX]; ++cnt; }
+                        if (j + 1 < NY) { sum += g[idx + NX]; ++cnt; }
+                        if (cnt == 0) continue;
+                        const double nv = sum / cnt;
+                        maxDiff = std::max(maxDiff, std::fabs(nv - g[idx]));
+                        g[idx] = nv;
+                    }
+                }
+                if (maxDiff < 1e-9) break;
+            }
+            model.grid[ch] = std::move(g);
+        }
+    }
+    model.valid = any;
+    bool gridsOk = true;
+    for (int ch = 0; ch < 3; ++ch)
+        if (model.grid[ch].size() != model.gx.size() * model.gy.size()) gridsOk = false;
+    model.hasGrid = (NX >= 2 && NY >= 2 && gridsOk);
+    return model;
+}
+
 // High-quality colour-difference demosaic (Malvar-He-Cutler style green
 // interpolation + green-guided colour differences). Sharper and with far less
 // colour fringing around stars than plain bilinear interpolation, while still
@@ -1216,6 +1409,224 @@ bool developMaster(const std::vector<float>& master, int W, int H, const CfaPatt
     } else {
         // Downscaled output (social profile "Fast"): bilinear sampling from the
         // full-resolution linear image in oriented coordinates.
+        auto sampleOriented = [&](int ux, int uy, double& r, double& g, double& b) {
+            ux = std::clamp(ux, 0, oriW - 1);
+            uy = std::clamp(uy, 0, oriH - 1);
+            int sx, sy;
+            if (flip & 4) { sx = uy; sy = ux; } else { sx = ux; sy = uy; }
+            if (flip & 2) sy = H - 1 - sy;
+            if (flip & 1) sx = W - 1 - sx;
+            const size_t si = static_cast<size_t>(sy) * W + sx;
+            r = std::isnan(linR[si]) ? 0.0 : static_cast<double>(linR[si]);
+            g = std::isnan(linG[si]) ? 0.0 : static_cast<double>(linG[si]);
+            b = std::isnan(linB[si]) ? 0.0 : static_cast<double>(linB[si]);
+        };
+        const double rx = static_cast<double>(oriW) / outW;
+        const double ry = static_cast<double>(oriH) / outH;
+        for (int oy = 0; oy < outH; ++oy) {
+            const double v = (oy + 0.5) * ry - 0.5;
+            const int iy0 = static_cast<int>(std::floor(v));
+            const double fy = v - iy0;
+            for (int ox = 0; ox < outW; ++ox) {
+                const double u = (ox + 0.5) * rx - 0.5;
+                const int ix0 = static_cast<int>(std::floor(u));
+                const double fx = u - ix0;
+                double r00, g00, b00, r10, g10, b10, r01, g01, b01, r11, g11, b11;
+                sampleOriented(ix0, iy0, r00, g00, b00);
+                sampleOriented(ix0 + 1, iy0, r10, g10, b10);
+                sampleOriented(ix0, iy0 + 1, r01, g01, b01);
+                sampleOriented(ix0 + 1, iy0 + 1, r11, g11, b11);
+                const double r = (r00 * (1 - fx) + r10 * fx) * (1 - fy) + (r01 * (1 - fx) + r11 * fx) * fy;
+                const double g = (g00 * (1 - fx) + g10 * fx) * (1 - fy) + (g01 * (1 - fx) + g11 * fx) * fy;
+                const double b = (b00 * (1 - fx) + b10 * fx) * (1 - fy) + (b01 * (1 - fx) + b11 * fx) * fy;
+                const size_t di = (static_cast<size_t>(oy) * outW + ox) * 3;
+                encodePixel(r, g, b, di);
+            }
+        }
+    }
+    postProcessRgb<uint16_t>(out.rgb16.data(), outW, outH, 3, 65535, opts);
+    postProcessRgb<uint8_t>(out.rgb8.data(), outW, outH, 3, 255, opts);
+    return true;
+}
+
+bool developMasterRgb(const std::vector<float>& rgbMaster, int W, int H,
+                      const float preMul[4], const float rgbCam[3][4], int flip,
+                      const DevelopOptions& opts, DevelopResult& out, std::string& err) {
+    out = DevelopResult{};
+    const size_t N = static_cast<size_t>(W) * H;
+    if (W <= 0 || H <= 0 || rgbMaster.size() != N * 3) {
+        err = "invalid RGB master buffer";
+        return false;
+    }
+    // White balance gains per RGB channel (same policy as CFA develop).
+    double gain[3] = {1.0, 1.0, 1.0};
+    if (opts.wb == "camera") {
+        if (preMul[1] > 1e-6f) {
+            gain[0] = preMul[0] / preMul[1];
+            gain[2] = preMul[2] / preMul[1];
+        }
+    } else if (opts.wb == "neutral") {
+        std::vector<float> vals[3];
+        for (size_t i = 0; i < N; i += 17) {
+            for (int c = 0; c < 3; ++c) {
+                const float v = rgbMaster[i * 3 + c];
+                if (std::isnan(v) || v <= 0.0002f || v > 0.5f) continue;
+                vals[c].push_back(v);
+            }
+        }
+        if (!vals[0].empty() && !vals[1].empty() && !vals[2].empty()) {
+            const double medR = percentile(vals[0], 0.5);
+            const double medG = percentile(vals[1], 0.5);
+            const double medB = percentile(vals[2], 0.5);
+            if (medR > 1e-7 && medG > 1e-7 && medB > 1e-7) {
+                gain[0] = std::clamp(medG / medR, 0.1, 10.0);
+                gain[2] = std::clamp(medG / medB, 0.1, 10.0);
+                if (preMul[1] > 1e-6f) {
+                    const double camR = preMul[0] / preMul[1];
+                    const double camB = preMul[2] / preMul[1];
+                    constexpr double kWbDaylight = 0.35;
+                    if (gain[0] < 8.0 && gain[2] < 8.0 && camR > 0.1 && camB > 0.1) {
+                        gain[0] = std::pow(gain[0], 1.0 - kWbDaylight) * std::pow(camR, kWbDaylight);
+                        gain[2] = std::pow(gain[2], 1.0 - kWbDaylight) * std::pow(camB, kWbDaylight);
+                    }
+                }
+            }
+        }
+    }
+    const BackgroundModel bgModel = opts.removeGradient ? fitBackgroundRgb(rgbMaster.data(), W, H) : BackgroundModel{};
+    out.wbGains[0] = gain[0];
+    out.wbGains[1] = 1.0;
+    out.wbGains[2] = gain[2];
+
+    std::vector<float> linR(N), linG(N), linB(N);
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+            const size_t i = static_cast<size_t>(y) * W + x;
+            const float rawR = rgbMaster[i * 3 + 0];
+            const float rawG = rgbMaster[i * 3 + 1];
+            const float rawB = rgbMaster[i * 3 + 2];
+            double r = rawR, g = rawG, b = rawB;
+            if (bgModel.valid) {
+                r -= bgModel.eval(x, y, 0);
+                g -= bgModel.eval(x, y, 1);
+                b -= bgModel.eval(x, y, 2);
+            }
+            r *= gain[0];
+            g *= gain[1];
+            b *= gain[2];
+            // Highlight reconstruction: desaturate clipped highlights toward
+            // neutral in camera space, same threshold as the CFA path.
+            const double maxRaw = std::max(static_cast<double>(rawR),
+                                           std::max(static_cast<double>(rawG), static_cast<double>(rawB)));
+            const double t = std::clamp((maxRaw - 0.925) / (0.985 - 0.925), 0.0, 1.0);
+            if (t > 0.0) {
+                const double Y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                const double sm = t * t * (3.0 - 2.0 * t);
+                r += sm * (Y - r);
+                g += sm * (Y - g);
+                b += sm * (Y - b);
+            }
+            linR[i] = static_cast<float>(rgbCam[0][0] * r + rgbCam[0][1] * g + rgbCam[0][2] * b);
+            linG[i] = static_cast<float>(rgbCam[1][0] * r + rgbCam[1][1] * g + rgbCam[1][2] * b);
+            linB[i] = static_cast<float>(rgbCam[2][0] * r + rgbCam[2][1] * g + rgbCam[2][2] * b);
+        }
+    }
+    double skyMed[3] = {0.0, 0.0, 0.0};
+    if (opts.wb == "neutral") {
+        std::vector<float> rv, gv, bv;
+        rv.reserve(N / 11 + 16); gv.reserve(N / 11 + 16); bv.reserve(N / 11 + 16);
+        for (size_t i = 0; i < N; i += 11) {
+            if (std::isnan(linR[i]) || std::isnan(linG[i]) || std::isnan(linB[i])) continue;
+            rv.push_back(linR[i]); gv.push_back(linG[i]); bv.push_back(linB[i]);
+        }
+        if (!rv.empty()) {
+            skyMed[0] = percentile(rv, 0.5);
+            skyMed[1] = percentile(gv, 0.5);
+            skyMed[2] = percentile(bv, 0.5);
+            for (size_t i = 0; i < N; ++i) {
+                linR[i] -= static_cast<float>(skyMed[0]);
+                linG[i] -= static_cast<float>(skyMed[1]);
+                linB[i] -= static_cast<float>(skyMed[2]);
+            }
+        }
+    }
+    std::vector<float> lums;
+    lums.reserve(N / 11 + 16);
+    for (size_t i = 0; i < N; i += 11) {
+        if (std::isnan(linR[i]) || std::isnan(linG[i]) || std::isnan(linB[i])) continue;
+        const float l = 0.2126f * linR[i] + 0.7152f * linG[i] + 0.0722f * linB[i];
+        if (l > 0.0f || opts.removeGradient || opts.wb == "neutral") lums.push_back(l);
+    }
+    if (lums.empty()) { err = "empty RGB master image"; return false; }
+    double black = opts.blackPoint, white = opts.whitePoint;
+    if (black < 0.0 || white < 0.0) {
+        std::vector<float> tmp = lums;
+        const double med = percentile(tmp, 0.5);
+        std::vector<float> dev(lums.size());
+        for (size_t i = 0; i < lums.size(); ++i) dev[i] = static_cast<float>(std::fabs(lums[i] - med));
+        const double mad = percentile(dev, 0.5);
+        const double sigma = 1.4826 * mad;
+        tmp = lums;
+        const double hi = percentile(tmp, 0.9995);
+        out.autoMedian = med;
+        out.autoSigma = sigma;
+        if (black < 0.0) black = med - 0.8 * sigma;
+        if (white < 0.0) white = std::max(hi, black + 1e-6);
+    }
+    if (white <= black) white = black + 1e-6;
+    const double asinhK = std::max(0.1, opts.asinhK);
+    const double invRange = 1.0 / (white - black);
+    const bool useAsinh = (opts.stretch == "auto" || opts.stretch == "asinh");
+    const bool useMtf = (opts.stretch == "mtf");
+    const bool useGhs = (opts.stretch == "ghs");
+    const double asinhNorm = useAsinh ? 1.0 / std::asinh(asinhK) : 1.0;
+    const double mtfM = std::clamp(opts.mtfMidtone, 0.02, 0.95);
+    GhsTransform ghs;
+    if (useGhs) ghs.init(opts.ghsD, opts.ghsB, opts.ghsSp, opts.ghsLp, opts.ghsHp);
+
+    int oriW = W, oriH = H;
+    if (flip & 4) std::swap(oriW, oriH);
+    int outW = oriW, outH = oriH;
+    if (opts.maxEdge > 0 && std::max(oriW, oriH) > opts.maxEdge) {
+        const double sc = static_cast<double>(opts.maxEdge) / static_cast<double>(std::max(oriW, oriH));
+        outW = std::max(1, static_cast<int>(std::lround(oriW * sc)));
+        outH = std::max(1, static_cast<int>(std::lround(oriH * sc)));
+    }
+    out.width = outW;
+    out.height = outH;
+    out.blackPoint = black;
+    out.whitePoint = white;
+    out.asinhK = asinhK;
+    out.rgb16.resize(static_cast<size_t>(outW) * outH * 3);
+    out.rgb8.resize(static_cast<size_t>(outW) * outH * 3);
+    auto encodePixel = [&](double r, double g, double b, size_t di) {
+        const double src[3] = {r, g, b};
+        for (int c = 0; c < 3; ++c) {
+            double x = src[c];
+            if (std::isnan(x)) x = black;
+            x = (x - black) * invRange;
+            x = std::clamp(x, 0.0, 1.0);
+            if (useAsinh) x = std::asinh(asinhK * x) * asinhNorm;
+            else if (useMtf) x = std::clamp(((mtfM - 1.0) * x) / ((2.0 * mtfM - 1.0) * x - mtfM), 0.0, 1.0);
+            else if (useGhs) x = ghs.apply(x);
+            const float sv = srgbEncode(x);
+            out.rgb16[di + c] = static_cast<uint16_t>(std::lround(sv * 65535.0f));
+            out.rgb8[di + c] = static_cast<uint8_t>(std::lround(sv * 255.0f));
+        }
+    };
+    if (outW == oriW && outH == oriH) {
+        for (int oy = 0; oy < outH; ++oy) {
+            for (int ox = 0; ox < outW; ++ox) {
+                int sx, sy;
+                if (flip & 4) { sx = oy; sy = ox; } else { sx = ox; sy = oy; }
+                if (flip & 2) sy = H - 1 - sy;
+                if (flip & 1) sx = W - 1 - sx;
+                const size_t si = static_cast<size_t>(sy) * W + sx;
+                const size_t di = (static_cast<size_t>(oy) * outW + ox) * 3;
+                encodePixel(linR[si], linG[si], linB[si], di);
+            }
+        }
+    } else {
         auto sampleOriented = [&](int ux, int uy, double& r, double& g, double& b) {
             ux = std::clamp(ux, 0, oriW - 1);
             uy = std::clamp(uy, 0, oriH - 1);

@@ -61,6 +61,13 @@ bool developMaster(const std::vector<float>& master, int width, int height,
                    const CfaPattern& cfa, const float preMul[4], const float rgbCam[3][4],
                    int flip, const DevelopOptions& opts, DevelopResult& out, std::string& err);
 
+// Develops a linear RGB drizzle master (interleaved raw linear R,G,B, 1.0 =
+// white, no CFA) into sRGB using the same colour pipeline, DBE, stretches and
+// finishing as developMaster; bypasses the demosaic step.
+bool developMasterRgb(const std::vector<float>& rgbMaster, int width, int height,
+                      const float preMul[4], const float rgbCam[3][4], int flip,
+                      const DevelopOptions& opts, DevelopResult& out, std::string& err);
+
 // Low-memory streaming develop directly into RGBA8 (interleaved R,G,B,A,
 // top-left origin, orientation flip applied). Demosaics on the fly from the
 // CFA master without allocating full-resolution RGB planes; honours

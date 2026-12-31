@@ -92,6 +92,7 @@ add_library(astro_core STATIC
     core/src/registration.cpp
     core/src/calibration.cpp
     core/src/stack.cpp
+    core/src/drizzle.cpp
     core/src/stack_vulkan.cpp
     core/src/stack_gles.cpp
     core/src/develop.cpp

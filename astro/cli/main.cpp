@@ -17,6 +17,7 @@
 #include "astro/calibration.h"
 #include "astro/canvas.h"
 #include "astro/develop.h"
+#include "astro/drizzle.h"
 #include "astro/image_io.h"
 #include "astro/mmap_file.h"
 #include "astro/raw_loader.h"
@@ -63,6 +64,8 @@ void printUsage() {
         "         --backend auto|cpu|vulkan|gles compute backend (default auto: Vulkan -> GLES -> CPU)\n"
         "         --pause-ms <N>                 pause between frames/strips (thermal throttle, 0 = off)\n"
         "         --keep-cache                   keep calibrated frames in <out>/cache\n"
+        "         --drizzle                      stack as Bayer drizzle RGB master (CPU pull drizzle, scale 1x)\n"
+        "         --drizzle-pixfrac <0.1..0.95>  drizzle drop shrink (default 0.8)\n"
         "  develop <master.json> --out <file.tif> [--preview <file.ppm>]\n"
         "         --wb camera|neutral|none       (default neutral)\n"
         "         --stretch auto|asinh|linear|mtf|ghs (default auto = Asinh)\n"
@@ -231,6 +234,8 @@ struct StackCliOptions {
     int maxEdge = 0;                  // develop downscale for profile fast (run)
     bool keepCache = false;
     bool quiet = false;
+    bool drizzle = false;
+    double drizzlePixfrac = 0.8;
     // Explicit-option tracking so profiles only fill unspecified values.
     bool limitSet = false, methodSet = false, kappaSet = false, iterationsSet = false;
     bool registerSet = false, backendSet = false, maxEdgeSet = false;
@@ -461,11 +466,31 @@ int doStack(const StackCliOptions& o) {
     const double regSec = secondsSince(t0);
     std::cout << "registration: " << framesToStack.size() << "/" << cset.files.size() << " frames in " << regSec << " s\n";
 
-    // 3. Canvas-first stacking.
+    // 3. Stacking (standard CFA pull stack or Bayer drizzle RGB master).
     t0 = std::chrono::steady_clock::now();
     StackResult sr;
+    DrizzleResult dr;
+    const bool useDrizzle = o.drizzle;
     int lastPct = -1;
-    if (!stackFrames(framesToStack, W, H, cset.cfa, o.stack, sr, err, [&](const StackProgress& p) {
+    if (useDrizzle) {
+        DrizzleParams dp;
+        dp.pixfrac = o.drizzlePixfrac;
+        dp.threads = o.stack.threads;
+        dp.cancel = o.stack.cancel;
+        lastPct = -1;
+        if (!stackFramesDrizzleCpu(framesToStack, W, H, cset.cfa, dp, dr, err,
+                                   [&](const DrizzleProgress& p) {
+                                       const int pct = p.total > 0 ? p.done * 100 / p.total : 100;
+                                       if (pct / 10 != lastPct / 10 && !o.quiet) {
+                                           lastPct = pct;
+                                           std::cerr << "  drizzling " << p.done << "/" << p.total
+                                                     << " (" << p.elapsedSec << " s)\n";
+                                       }
+                                   })) {
+            std::cerr << "drizzle failed: " << err << "\n";
+            return 1;
+        }
+    } else if (!stackFrames(framesToStack, W, H, cset.cfa, o.stack, sr, err, [&](const StackProgress& p) {
             const int pct = p.strips > 0 ? p.strip * 100 / p.strips : 100;
             if (pct / 10 != lastPct / 10 && !o.quiet) {
                 lastPct = pct;
@@ -476,14 +501,27 @@ int doStack(const StackCliOptions& o) {
         return 1;
     }
     const double stackSec = secondsSince(t0);
-    size_t covered = 0;
-    for (uint16_t c : sr.counts) if (c > 0) ++covered;
-    std::cout << "stacking: " << W << "x" << H << ", coverage " << (100.0 * covered / (static_cast<double>(W) * H))
-              << "%, " << stackSec << " s, backend=" << sr.backendUsed << " [" << sr.backendInfo << "]\n";
+    if (useDrizzle) {
+        std::cout << "drizzle: " << W << "x" << H << ", pixfrac " << o.drizzlePixfrac
+                  << ", holes R/G/B " << (100.0 * dr.stats.holeFractionR) << "%/"
+                  << (100.0 * dr.stats.holeFractionG) << "%/" << (100.0 * dr.stats.holeFractionB)
+                  << "%, mean weights " << dr.stats.meanWeightR << "/" << dr.stats.meanWeightG
+                  << "/" << dr.stats.meanWeightB << ", " << stackSec << " s, backend=cpu-drizzle\n";
+    } else {
+        size_t covered = 0;
+        for (uint16_t c : sr.counts) if (c > 0) ++covered;
+        std::cout << "stacking: " << W << "x" << H << ", coverage " << (100.0 * covered / (static_cast<double>(W) * H))
+                  << "%, " << stackSec << " s, backend=" << sr.backendUsed << " [" << sr.backendInfo << "]\n";
+    }
 
     // 4. Write master + metadata.
-    const std::string masterFile = o.outDir + "/master.f32";
-    if (!writeFloat32(masterFile, sr.master.data(), sr.master.size(), err)) {
+    const std::string masterFile = o.outDir + (useDrizzle ? "/master_rgb.f32" : "/master.f32");
+    if (useDrizzle) {
+        if (!writeFloat32(masterFile, dr.rgb.data(), dr.rgb.size(), err)) {
+            std::cerr << err << "\n";
+            return 1;
+        }
+    } else if (!writeFloat32(masterFile, sr.master.data(), sr.master.size(), err)) {
         std::cerr << err << "\n";
         return 1;
     }
@@ -493,7 +531,17 @@ int doStack(const StackCliOptions& o) {
     meta["height"] = H;
     meta["cfa"] = cset.cfa.toString();
     meta["white"] = 1.0;
-    meta["master_file"] = "master.f32";
+    meta["master_file"] = useDrizzle ? "master_rgb.f32" : "master.f32";
+    meta["master_type"] = useDrizzle ? "rgb" : "cfa";
+    if (useDrizzle) {
+        meta["drizzle"] = {{"pixfrac", o.drizzlePixfrac}, {"scale", 1.0},
+                           {"holes_r", dr.stats.holeFractionR}, {"holes_g", dr.stats.holeFractionG},
+                           {"holes_b", dr.stats.holeFractionB},
+                           {"mean_weight_r", dr.stats.meanWeightR},
+                           {"mean_weight_g", dr.stats.meanWeightG},
+                           {"mean_weight_b", dr.stats.meanWeightB},
+                           {"holes_filled", dr.stats.holesFilled}};
+    }
     meta["flip"] = cset.refInfo.flip;
     meta["camera"] = cameraName(cset.refInfo.make, cset.refInfo.model);
     meta["preMul"] = {cset.refInfo.preMul[0], cset.refInfo.preMul[1], cset.refInfo.preMul[2], cset.refInfo.preMul[3]};
@@ -506,12 +554,13 @@ int doStack(const StackCliOptions& o) {
                            {"hot_pixels", cset.nHotPixels}, {"downsample", o.calib.downsample},
                            {"max_calib_frames", o.calib.maxCalibFrames}};
     meta["profile"] = o.profile;
-    meta["stack"] = {{"method", o.stack.method == StackMethod::Mean ? "mean" : o.stack.method == StackMethod::Median ? "median" : "sigma"},
+    meta["stack"] = {{"method", useDrizzle ? "drizzle" : (o.stack.method == StackMethod::Mean ? "mean" : o.stack.method == StackMethod::Median ? "median" : "sigma")},
                      {"kappa", o.stack.kappa}, {"iterations", o.stack.iterations},
                      {"frames_requested", lights.size()}, {"frames_used", framesToStack.size()},
                      {"pause_ms", o.stack.pauseMs},
-                     {"backend_requested", backendToString(o.stack.backend)},
-                     {"backend", sr.backendUsed}, {"backend_info", sr.backendInfo}};
+                     {"backend_requested", useDrizzle ? "cpu" : backendToString(o.stack.backend)},
+                     {"backend", useDrizzle ? "cpu-drizzle" : sr.backendUsed},
+                     {"backend_info", useDrizzle ? "CPU pull drizzle" : sr.backendInfo}};
     meta["register"] = o.registerModel;
     meta["frames"] = frameReports;
     meta["timings"] = {{"calibration_s", calibSec}, {"registration_s", regSec}, {"stacking_s", stackSec}};
@@ -524,7 +573,8 @@ int doStack(const StackCliOptions& o) {
         std::error_code rec;
         fs::remove_all(calib.cacheDir, rec);
     }
-    std::cout << "master: " << masterFile << " (" << sr.master.size() * sizeof(float) / (1024.0 * 1024.0)
+    const size_t masterCount = useDrizzle ? dr.rgb.size() : sr.master.size();
+    std::cout << "master: " << masterFile << " (" << masterCount * sizeof(float) / (1024.0 * 1024.0)
               << " MB), total " << secondsSince(tTotal) << " s\n";
     return 0;
 }
@@ -961,6 +1011,8 @@ int cmdStack(const std::vector<std::string>& args) {
             o.backendSet = true;
         }
         else if (a == "--keep-cache") o.keepCache = true;
+        else if (a == "--drizzle") o.drizzle = true;
+        else if (a == "--drizzle-pixfrac") { double v; if (!parseDouble(need("--drizzle-pixfrac"), v)) return 2; o.drizzlePixfrac = v; }
         else if (a == "--quiet") o.quiet = true;
         else if (a.rfind("--", 0) != 0 && o.manifest.empty()) o.manifest = a;
         else { std::cerr << "unknown argument: " << a << "\n"; return 2; }
@@ -1018,15 +1070,20 @@ int doDevelop(const DevelopCliOptions& o) {
     fs::path masterPath = masterFile;
     if (masterPath.is_relative()) masterPath = fs::path(o.masterJson).parent_path() / masterPath;
 
+    const bool rgbMaster = meta.value("master_type", std::string("cfa")) == "rgb";
     std::vector<float> master;
     std::string err;
-    if (!readFloat32(masterPath.string(), master, static_cast<size_t>(W) * H, err)) {
+    const size_t masterFloats = static_cast<size_t>(W) * H * (rgbMaster ? 3u : 1u);
+    if (!readFloat32(masterPath.string(), master, masterFloats, err)) {
         std::cerr << err << "\n";
         return 1;
     }
     auto t0 = std::chrono::steady_clock::now();
     DevelopResult res;
-    if (!developMaster(master, W, H, cfa, preMul, rgbCam, flip, o.dev, res, err)) {
+    const bool devOk = rgbMaster
+        ? developMasterRgb(master, W, H, preMul, rgbCam, flip, o.dev, res, err)
+        : developMaster(master, W, H, cfa, preMul, rgbCam, flip, o.dev, res, err);
+    if (!devOk) {
         std::cerr << "develop failed: " << err << "\n";
         return 1;
     }
@@ -1151,6 +1208,8 @@ int cmdRun(const std::vector<std::string>& args) {
             so.backendSet = true;
         }
         else if (a == "--keep-cache") so.keepCache = true;
+        else if (a == "--drizzle") so.drizzle = true;
+        else if (a == "--drizzle-pixfrac") { double v; if (!parseDouble(need("--drizzle-pixfrac"), v)) return 2; so.drizzlePixfrac = v; }
         else if (a == "--wb") dopt.dev.wb = need("--wb");
         else if (a == "--stretch") dopt.dev.stretch = need("--stretch");
         else if (a == "--asinh") { double v; if (!parseDouble(need("--asinh"), v)) return 2; dopt.dev.asinhK = v; }

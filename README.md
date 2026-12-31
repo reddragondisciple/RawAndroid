@@ -54,7 +54,7 @@ third_party/
   libjpeg-turbo/        libjpeg-turbo 3.2.2 (исходники, BSD-3-Clause)
 tools/host_test.cpp     host-харнесс для проверки пайплайна на десктопе
 astro/                  астро-движок (прототип M0–M3: C++17 core + CLI, Vulkan/GLES compute, профили, HDR; см. astro/README.md)
-docs/ASTRO_ROADMAP.md   согласованный план астрорежима (v10: M0–M5 частично: GPU/HDR, Android-интеграция, DBE/MTF/GHS, локальные маски, TIFF16, сохранение сессий)
+docs/ASTRO_ROADMAP.md   согласованный план астрорежима (v12: M0–M5 частично: GPU/HDR, Android-интеграция, DBE/MTF/GHS, локальные маски, TIFF16, сессии, host-прототип Bayer drizzle)
 docs/astro/             диалог-основа, обзор нейродемозаики, инвентаризация тестовых данных, README движка
 Samples/                тестовый пакет Samples/AstroPack (31 ГБ, в .gitignore)
 ```
@@ -128,7 +128,7 @@ g++ -O3 -std=c++17 tools/host_test.cpp app/src/main/cpp/pipeline.cpp \
 - Очень большие RAW (50+ МП) при экспорте могут не поместиться в память устройства — ошибка обрабатывается и показывается пользователю.
 - HEIF требует HEVC-энкодер в системе; при его отсутствии экспорт вернёт ошибку (JPEG продолжит работать).
 - LibRaw в текущей сборке слинкован статически. Для публикации в Google Play нужно обеспечить соблюдение LGPL-2.1 (динамическая линковка `.so` LibRaw или предоставление объектных файлов для перелинковки).
-- Астрорежим (бета, M4): v1 — дипскай на Bayer-камерах (Sony A7 III; Fuji X-T2/X-Trans отложен), калибровка на CFA, регистрация по звёздам, canvas-first sigma-clipping, профили Быстро/Стандарт/Максимум, GPU Vulkan + OpenGL ES 3.1 Compute с CPU-fallback, HDR по группам экспозиций, отдельный экран «Астрофото», foreground service с уведомлением/отменой/thermal, экспорт JPEG/HEIF, линейный мастер в кэше. Прототип движка и CLI (`astro/`, `astro-cli`) проверены на host, OnePlus 12 и планшете OnePlus Pad 3; Android-приложение с экраном «Астрофото» (M4) собрано и проверено на планшете. План: [docs/ASTRO_ROADMAP.md](docs/ASTRO_ROADMAP.md) (v10); материалы: [docs/astro/](docs/astro/README.md). Ограничения беты: flats не проверены на реальных данных, GPU-медиана не реализована (median — CPU), панорамы/Bayer drizzle/нейросети — следующие этапы (M5–M6); DBE, финишная обработка с настраиваемыми масками, GHS, TIFF16, сохранение/список последних 3 сессий и оценка времени/кэша уже в приложении.
+- Астрорежим (бета, M4): v1 — дипскай на Bayer-камерах (Sony A7 III; Fuji X-T2/X-Trans отложен), калибровка на CFA, регистрация по звёздам, canvas-first sigma-clipping, профили Быстро/Стандарт/Максимум, GPU Vulkan + OpenGL ES 3.1 Compute с CPU-fallback, HDR по группам экспозиций, отдельный экран «Астрофото», foreground service с уведомлением/отменой/thermal, экспорт JPEG/HEIF, линейный мастер в кэше. Прототип движка и CLI (`astro/`, `astro-cli`) проверены на host, OnePlus 12 и планшете OnePlus Pad 3; Android-приложение с экраном «Астрофото» (M4) собрано и проверено на планшете. План: [docs/ASTRO_ROADMAP.md](docs/ASTRO_ROADMAP.md) (v10); материалы: [docs/astro/](docs/astro/README.md). Ограничения беты: flats не проверены на реальных данных, GPU-медиана не реализована (median — CPU), панорамы/нейросети и интеграция Bayer drizzle в приложение — следующие этапы (M5–M6); в host-CLI уже есть прототип `--drizzle` с RGB-проявкой; DBE, финишная обработка с настраиваемыми масками, GHS, TIFF16, сохранение/список последних 3 сессий и оценка времени/кэша уже в приложении.
 
 ## Лицензии
 
