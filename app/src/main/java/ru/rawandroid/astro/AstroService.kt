@@ -27,6 +27,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import ru.rawandroid.MainActivity
 import ru.rawandroid.R
+import ru.rawandroid.engine.RawEngine
 import ru.rawandroid.nativebridge.AstroCallback
 import ru.rawandroid.nativebridge.AstroNative
 import java.io.File
@@ -182,13 +183,39 @@ class AstroService : Service() {
                         notifyThrottled("${stageTitle(stage)}: $pct%", pct, total <= 0)
                     }
                 }
-                val resultStr = AstroNative.nativeRun(
+                var resultStr = AstroNative.nativeRun(
                     nativeInputs.toString(), options.toString(), outDir, callback,
                 )
                 val result = runCatching { JSONObject(resultStr) }.getOrElse {
                     JSONObject().put("ok", false).put("error", "bad native result: $resultStr")
                 }
                 if (result.optBoolean("ok", false)) {
+                    // Cache the embedded JPEG of one stacked light next to the
+                    // master so the result screen can compare stack vs single
+                    // exposure (also after reopening a saved session).
+                    val compare = payload.optJSONObject("compare")
+                    if (compare != null) {
+                        val compareUri = compare.optString("uri", "")
+                        val compareName = compare.optString("name", "")
+                        if (compareUri.isNotEmpty()) {
+                            val thumb = runCatching {
+                                RawEngine.loadThumbnail(applicationContext, Uri.parse(compareUri))
+                            }.getOrNull()
+                            if (thumb != null && thumb.isNotEmpty()) {
+                                val dest = File(outDir, "single_light.jpg")
+                                if (runCatching { dest.writeBytes(thumb) }.isSuccess) {
+                                    result.put(
+                                        "singleLight",
+                                        JSONObject()
+                                            .put("file", "single_light.jpg")
+                                            .put("name", compareName)
+                                            .put("source", "embedded_jpeg"),
+                                    )
+                                    resultStr = result.toString()
+                                }
+                            }
+                        }
+                    }
                     val masterJson = result.optString("masterJson")
                     val exportMaxEdge = result.optInt("exportMaxEdge", 0)
                     // Persist the completed master + summary so the result can

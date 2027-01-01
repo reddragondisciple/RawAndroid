@@ -220,6 +220,15 @@ class AstroController(
             .put("name", "astro")
             .put("frames", nativeFrames)
             .put("options", options)
+        val primaryGroup = groups.firstOrNull { it.id == orderedGroups.firstOrNull() }
+        val compareFrame = primaryGroup?.frames?.firstNotNullOfOrNull { frames.getOrNull(it) }
+            ?: frames.firstOrNull { it.role == AstroRole.Lights }
+        if (compareFrame != null) {
+            payload.put(
+                "compare",
+                JSONObject().put("uri", compareFrame.uri).put("name", compareFrame.name),
+            )
+        }
         val astroRoot = File(context.cacheDir, "astro")
         if (astroRoot.exists()) {
             astroRoot.listFiles()?.forEach { old ->

@@ -857,6 +857,23 @@ private fun AstroResultView(
     var showExport by remember { mutableStateOf(false) }
     var exportError by remember { mutableStateOf<String?>(null) }
     val summary = remember(state.summaryJson) { runCatching { JSONObject(state.summaryJson) }.getOrNull() }
+    val singleLightInfo = remember(summary) { summary?.optJSONObject("singleLight") }
+    val singleLightName = singleLightInfo?.optString("name", "").orEmpty()
+    val singleLightFile = remember(singleLightInfo, state.masterJson) {
+        val file = singleLightInfo?.optString("file", "").orEmpty()
+        if (file.isEmpty()) null
+        else java.io.File(java.io.File(state.masterJson).parentFile, file)
+    }
+    var compareSingle by remember { mutableStateOf(false) }
+    var singleLight by remember { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(singleLightFile?.absolutePath) {
+        val f = singleLightFile
+        singleLight = if (f != null && f.isFile) {
+            withContext(Dispatchers.IO) {
+                runCatching { android.graphics.BitmapFactory.decodeFile(f.absolutePath) }.getOrNull()
+            }
+        } else null
+    }
     val savedTemplate = stringResource(R.string.editor_saved)
     val failedTemplate = stringResource(R.string.editor_export_failed)
 
@@ -958,7 +975,29 @@ private fun AstroResultView(
                     .background(Color.Black),
             ) {
                 val bmp = preview
-                if (bmp != null) {
+                val singleBmp = singleLight
+                if (compareSingle && singleBmp != null) {
+                    ZoomableImage(
+                        bitmap = singleBmp,
+                        contentDescription = stringResource(R.string.astro_compare_single),
+                        modifier = Modifier.fillMaxSize(),
+                        zoomState = zoomState,
+                    )
+                    Text(
+                        text = stringResource(
+                            R.string.astro_compare_single_badge,
+                            singleLightName.ifBlank { "RAW" },
+                        ),
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(10.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color(0xCC000000))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                } else if (bmp != null) {
                     ZoomableImage(
                         bitmap = bmp,
                         contentDescription = stringResource(R.string.astro_result_title),
@@ -975,7 +1014,32 @@ private fun AstroResultView(
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
-                if (rendering && bmp != null) {
+                if (singleBmp != null) {
+                    val showing = compareSingle
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(10.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(
+                                if (showing) MaterialTheme.colorScheme.primary
+                                else Color(0xAA000000),
+                            )
+                            .clickable {
+                                compareSingle = !compareSingle
+                                zoomState.reset()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.astro_compare_single),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (showing) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (showing) MaterialTheme.colorScheme.onPrimary else Color.White,
+                        )
+                    }
+                }
+                if (!compareSingle && rendering && bmp != null) {
                     Row(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
@@ -994,7 +1058,7 @@ private fun AstroResultView(
                         )
                     }
                 }
-                if (showMasks && bmp != null) {
+                if (!compareSingle && showMasks && bmp != null) {
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
