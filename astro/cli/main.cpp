@@ -1134,6 +1134,14 @@ int doDevelop(const DevelopCliOptions& o) {
     int mW = W, mH = H;
     DevelopOptions devOpts = o.dev;
     bool rgbDownsampled = false;
+    const int dzScaleMeta = (meta.contains("drizzle") && meta["drizzle"].is_object())
+                                ? meta["drizzle"].value("scale", 1) : 1;
+    int calibDown = 1;
+    if (meta.contains("calibration") && meta["calibration"].is_object())
+        calibDown = std::max(1, meta["calibration"].value("downsample", 1));
+    const double logicalOrigLong =
+        static_cast<double>(std::max(W, H)) / static_cast<double>(std::max(1, dzScaleMeta)) *
+        static_cast<double>(calibDown);
     if (rgbMaster && devOpts.maxEdge > 0 && std::max(mW, mH) > devOpts.maxEdge) {
         int oriW = mW, oriH = mH;
         if (flip & 4) std::swap(oriW, oriH);
@@ -1169,9 +1177,19 @@ int doDevelop(const DevelopCliOptions& o) {
     }
     if (rgbMaster) {
         devOpts.maxEdge = 0; // RGB preview/export uses streaming develop at W x H
-        const int dzScale = (meta.contains("drizzle") && meta["drizzle"].is_object())
-                                ? meta["drizzle"].value("scale", 1) : 1;
-        if (!rgbDownsampled && dzScale >= 2) devOpts.kernelScale = 2;
+        if (!rgbDownsampled && dzScaleMeta >= 2) devOpts.kernelScale = 2;
+        devOpts.finishScale = std::clamp(
+            static_cast<double>(std::max(mW, mH)) / logicalOrigLong, 0.05, 4.0);
+    } else {
+        int oriW = W, oriH = H;
+        if (flip & 4) std::swap(oriW, oriH);
+        int outLong = std::max(oriW, oriH);
+        if (devOpts.maxEdge > 0 && outLong > devOpts.maxEdge) {
+            const double sc = static_cast<double>(devOpts.maxEdge) / static_cast<double>(outLong);
+            outLong = std::max(std::max(1, static_cast<int>(std::lround(oriW * sc))),
+                               std::max(1, static_cast<int>(std::lround(oriH * sc))));
+        }
+        devOpts.finishScale = std::clamp(static_cast<double>(outLong) / logicalOrigLong, 0.05, 4.0);
     }
     auto t0 = std::chrono::steady_clock::now();
     DevelopResult res;

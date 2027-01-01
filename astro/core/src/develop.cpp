@@ -16,6 +16,7 @@ inline float srgbEncode(double x) {
     return static_cast<float>(std::clamp(v, 0.0, 1.0));
 }
 
+
 // Generalized Hyperbolic Stretch (GHS): symmetric hyperbolic transfer curve
 // with shadow/highlight protection, after David Payne / PixInsight GHS.
 struct GhsTransform {
@@ -922,7 +923,9 @@ void postProcessRgb(T* data, int W, int H, int channels, T maxValue, const Devel
     };
     int rChroma = 0;
     std::vector<float> kChroma;
-    if (chromaAmt > 0.0) kChroma = gaussKernel(5.0 * chromaAmt * kscale, rChroma);
+    if (chromaAmt > 0.0)
+        kChroma = gaussKernel(opts.chromaSigma * chromaAmt *
+                                  std::clamp(opts.finishScale, 0.05, 4.0), rChroma);
 
     // Horizontal helpers with clamped edges.
     auto hboxRow = [W](const float* in, float* out, int rad) {
@@ -1538,7 +1541,7 @@ bool developMasterRgb(const std::vector<float>& rgbMaster, int W, int H,
     // caused a green cast in RGB drizzle is not needed.
     if (opts.chromaDenoise > 1e-6) {
         const double sigma = 2.5 * std::clamp(opts.chromaDenoise, 0.0, 1.0) *
-                             std::clamp(opts.kernelScale, 1, 4);
+                             std::clamp(opts.finishScale, 0.05, 4.0);
         const int rad = std::max(1, static_cast<int>(std::ceil(3.0 * sigma)));
         std::vector<float> k(2 * rad + 1);
         double ksum = 0.0;
@@ -1722,12 +1725,9 @@ bool developMasterRgb(const std::vector<float>& rgbMaster, int W, int H,
             }
         }
     }
-    // The gamma-space Gaussian chroma blur used for the CFA pipeline mixes
-    // RGB-drizzle local colour residuals and introduces a visible green cast
-    // in the galaxy; keep it disabled for the RGB master until a dedicated
-    // RGB chroma denoiser is implemented (saturation/masks still apply).
+    // Shared finishing (denoise, masks, detail, stretch-independent) for the
+    // RGB drizzle master; chroma blur physical scale comes from finishScale.
     DevelopOptions rgbOpts = opts;
-    rgbOpts.chromaDenoise = 0.0;
     postProcessRgb<uint16_t>(out.rgb16.data(), outW, outH, 3, 65535, rgbOpts);
     postProcessRgb<uint8_t>(out.rgb8.data(), outW, outH, 3, 255, rgbOpts);
     return true;
@@ -1769,8 +1769,12 @@ bool developStreamImpl(const std::vector<float>& master, int W, int H, const Cfa
     rv.reserve((static_cast<size_t>(W / 3) + 1) * (static_cast<size_t>(H / 3) + 1));
     gv.reserve(rv.capacity());
     bv.reserve(rv.capacity());
-    const double stepD = std::sqrt(static_cast<double>(N) / 1500000.0);
-    const int step = std::max(1, static_cast<int>(std::floor(stepD)));
+    double stepD = std::sqrt(static_cast<double>(N) / 1500000.0);
+    int step = std::max(1, static_cast<int>(std::floor(stepD)));
+    // An even step samples only one CFA parity (e.g. red sites), biasing the
+    // demosaiced sky medians and auto-level percentile; use an odd step so the
+    // sampling grid cycles through all Bayer phases.
+    if (step > 1 && (step & 1) == 0) ++step;
     for (int y = 0; y < H; y += step) {
         for (int x = 0; x < W; x += step) {
             double R, G, B;
@@ -1782,9 +1786,12 @@ bool developStreamImpl(const std::vector<float>& master, int W, int H, const Cfa
     }
     double skyMed[3] = {0.0, 0.0, 0.0};
     if (opts.wb == "neutral" && !rv.empty()) {
-        skyMed[0] = percentile(rv, 0.5);
-        skyMed[1] = percentile(gv, 0.5);
-        skyMed[2] = percentile(bv, 0.5);
+        // percentile() reorders its vector; work on copies so the R/G/B
+        // sample triplets stay aligned for the luminance histogram below.
+        std::vector<float> tmpR = rv, tmpG = gv, tmpB = bv;
+        skyMed[0] = percentile(tmpR, 0.5);
+        skyMed[1] = percentile(tmpG, 0.5);
+        skyMed[2] = percentile(tmpB, 0.5);
         for (size_t i = 0; i < rv.size(); ++i) {
             rv[i] -= static_cast<float>(skyMed[0]);
             gv[i] -= static_cast<float>(skyMed[1]);
@@ -1984,13 +1991,12 @@ bool developStreamRgbImpl(const std::vector<float>& rgbMaster, int W, int H,
     info.wbGains[1] = 1.0;
     info.wbGains[2] = gain[2];
 
-    const int kscale = std::clamp(opts.kernelScale, 1, 4);
     const double chromaAmt = std::clamp(opts.chromaDenoise, 0.0, 1.0);
     const bool doChroma = chromaAmt > 1e-6;
     int cRad = 0;
     std::vector<float> cK;
     if (doChroma) {
-        const double sigma = 2.5 * chromaAmt * kscale;
+        const double sigma = 2.5 * chromaAmt * std::clamp(opts.finishScale, 0.05, 4.0);
         cRad = std::max(1, static_cast<int>(std::ceil(3.0 * sigma)));
         cK.resize(2 * cRad + 1);
         double ksum = 0.0;
@@ -2196,7 +2202,8 @@ bool developStreamRgbImpl(const std::vector<float>& rgbMaster, int W, int H,
             int ox, oy;
             if (flip & 4) { ox = b; oy = a; } else { ox = a; oy = b; }
             const size_t idx = static_cast<size_t>(oy) * outW + ox;
-            const double src[3] = {rf, gf, bf};
+            double r0 = rf, g0 = gf, b0 = bf;
+            const double src[3] = {r0, g0, b0};
             if constexpr (WANT16) {
                 uint16_t* d = &(*out16)[idx * 3];
                 for (int c = 0; c < 3; ++c) {
@@ -2227,10 +2234,8 @@ bool developStreamRgbImpl(const std::vector<float>& rgbMaster, int W, int H,
             }
         }
     }
-    // Gamma-space chroma blur is disabled for RGB drizzle masters (the linear
-    // chroma denoise above replaced it), matching developMasterRgb.
+    // Same finishing as developMasterRgb (chroma blur scaled by finishScale).
     DevelopOptions ppOpts = opts;
-    ppOpts.chromaDenoise = 0.0;
     if constexpr (WANT16) {
         postProcessRgb<uint16_t>(out16->data(), outW, outH, 3, 65535, ppOpts);
     } else {

@@ -649,7 +649,7 @@ bool runPipeline(const Session& session, const json& opts, const std::string& ou
 
 bool loadMasterMeta(const std::string& masterJsonPath, int& W, int& H, CfaPattern& cfa, float preMul[4],
                     float rgbCam[3][4], int& flip, std::string& masterPath, bool& rgbMaster, std::string& err,
-                    int* drizzleScaleOut = nullptr) {
+                    int* drizzleScaleOut = nullptr, int* calibDownOut = nullptr) {
     std::ifstream f(masterJsonPath);
     if (!f) {
         err = "cannot open " + masterJsonPath;
@@ -684,7 +684,12 @@ bool loadMasterMeta(const std::string& masterJsonPath, int& W, int& H, CfaPatter
     if (drizzleScaleOut) {
         *drizzleScaleOut = 1;
         if (meta.contains("drizzle") && meta["drizzle"].is_object())
-            *drizzleScaleOut = meta["drizzle"].value("scale", 1);
+            *drizzleScaleOut = std::max(1, meta["drizzle"].value("scale", 1));
+    }
+    if (calibDownOut) {
+        *calibDownOut = 1;
+        if (meta.contains("calibration") && meta["calibration"].is_object())
+            *calibDownOut = std::max(1, meta["calibration"].value("downsample", 1));
     }
     std::string mf = meta.value("master_file", std::string("master.f32"));
     fs::path mp = mf;
@@ -934,8 +939,9 @@ Java_ru_rawandroid_nativebridge_AstroNative_nativeDevelopToBitmap(JNIEnv* env, j
         float preMul[4], rgbCam[3][4];
         std::string masterPath, err;
         bool rgbMaster = false;
-        int dzScale = 1;
-        if (!loadMasterMeta(masterJson, W, H, cfa, preMul, rgbCam, flip, masterPath, rgbMaster, err, &dzScale)) {
+        int dzScale = 1, calibDown = 1;
+        if (!loadMasterMeta(masterJson, W, H, cfa, preMul, rgbCam, flip, masterPath, rgbMaster, err, &dzScale,
+                            &calibDown)) {
             setError(err);
             return 1;
         }
@@ -967,6 +973,9 @@ Java_ru_rawandroid_nativebridge_AstroNative_nativeDevelopToBitmap(JNIEnv* env, j
         dev.blackPoint = opts.value("black", -1.0);
         dev.whitePoint = opts.value("white", -1.0);
         dev.maxEdge = maxEdge;
+        const double logicalOrigLong =
+            static_cast<double>(std::max(W, H)) / static_cast<double>(std::max(1, dzScale)) *
+            static_cast<double>(std::max(1, calibDown));
         std::vector<uint8_t> rgba;
         int ow = 0, oh = 0;
         DevelopResult info;
@@ -977,13 +986,26 @@ Java_ru_rawandroid_nativebridge_AstroNative_nativeDevelopToBitmap(JNIEnv* env, j
             const bool ds = downsampleRgbMasterBox(master, W, H, flip, maxEdge);
             dev.maxEdge = 0; // downscaling is done on the raw master above
             if (!ds && dzScale >= 2) dev.kernelScale = 2;
+            dev.finishScale = std::clamp(
+                static_cast<double>(std::max(W, H)) / logicalOrigLong, 0.05, 4.0);
             if (!developMasterRgbToRgba8(master, W, H, preMul, rgbCam, flip, dev, rgba, ow, oh, info, err)) {
                 setError(err);
                 return 1;
             }
-        } else if (!developMasterToRgba8(master, W, H, cfa, preMul, rgbCam, flip, dev, rgba, ow, oh, info, err)) {
-            setError(err);
-            return 1;
+        } else {
+            int oriW = W, oriH = H;
+            if (flip & 4) std::swap(oriW, oriH);
+            int outLong = std::max(oriW, oriH);
+            if (maxEdge > 0 && outLong > maxEdge) {
+                const double sc = static_cast<double>(maxEdge) / static_cast<double>(outLong);
+                outLong = std::max(std::max(1, static_cast<int>(std::lround(oriW * sc))),
+                                   std::max(1, static_cast<int>(std::lround(oriH * sc))));
+            }
+            dev.finishScale = std::clamp(static_cast<double>(outLong) / logicalOrigLong, 0.05, 4.0);
+            if (!developMasterToRgba8(master, W, H, cfa, preMul, rgbCam, flip, dev, rgba, ow, oh, info, err)) {
+                setError(err);
+                return 1;
+            }
         }
         AndroidBitmapInfo bi{};
         if (AndroidBitmap_getInfo(env, bitmap, &bi) != ANDROID_BITMAP_RESULT_SUCCESS) {
@@ -1041,8 +1063,9 @@ Java_ru_rawandroid_nativebridge_AstroNative_nativeAstroExportTiff(JNIEnv* env, j
         float preMul[4], rgbCam[3][4];
         std::string masterPath, err;
         bool rgbMaster = false;
-        int dzScale = 1;
-        if (!loadMasterMeta(masterJson, W, H, cfa, preMul, rgbCam, flip, masterPath, rgbMaster, err, &dzScale)) {
+        int dzScale = 1, calibDown = 1;
+        if (!loadMasterMeta(masterJson, W, H, cfa, preMul, rgbCam, flip, masterPath, rgbMaster, err, &dzScale,
+                            &calibDown)) {
             setError(err);
             return 1;
         }
@@ -1074,6 +1097,9 @@ Java_ru_rawandroid_nativebridge_AstroNative_nativeAstroExportTiff(JNIEnv* env, j
         dev.blackPoint = opts.value("black", -1.0);
         dev.whitePoint = opts.value("white", -1.0);
         dev.maxEdge = maxEdge;
+        const double logicalOrigLong =
+            static_cast<double>(std::max(W, H)) / static_cast<double>(std::max(1, dzScale)) *
+            static_cast<double>(std::max(1, calibDown));
         std::vector<uint16_t> rgb16;
         int ow = 0, oh = 0;
         DevelopResult info;
@@ -1081,13 +1107,26 @@ Java_ru_rawandroid_nativebridge_AstroNative_nativeAstroExportTiff(JNIEnv* env, j
             const bool ds = downsampleRgbMasterBox(master, W, H, flip, maxEdge);
             dev.maxEdge = 0;
             if (!ds && dzScale >= 2) dev.kernelScale = 2;
+            dev.finishScale = std::clamp(
+                static_cast<double>(std::max(W, H)) / logicalOrigLong, 0.05, 4.0);
             if (!developMasterRgbToRgb16(master, W, H, preMul, rgbCam, flip, dev, rgb16, ow, oh, info, err)) {
                 setError(err);
                 return 1;
             }
-        } else if (!developMasterToRgb16(master, W, H, cfa, preMul, rgbCam, flip, dev, rgb16, ow, oh, info, err)) {
-            setError(err);
-            return 1;
+        } else {
+            int oriW = W, oriH = H;
+            if (flip & 4) std::swap(oriW, oriH);
+            int outLong = std::max(oriW, oriH);
+            if (maxEdge > 0 && outLong > maxEdge) {
+                const double sc = static_cast<double>(maxEdge) / static_cast<double>(outLong);
+                outLong = std::max(std::max(1, static_cast<int>(std::lround(oriW * sc))),
+                                   std::max(1, static_cast<int>(std::lround(oriH * sc))));
+            }
+            dev.finishScale = std::clamp(static_cast<double>(outLong) / logicalOrigLong, 0.05, 4.0);
+            if (!developMasterToRgb16(master, W, H, cfa, preMul, rgbCam, flip, dev, rgb16, ow, oh, info, err)) {
+                setError(err);
+                return 1;
+            }
         }
         if (!writeTiff16(outPath, rgb16.data(), ow, oh, err)) {
             setError(err);

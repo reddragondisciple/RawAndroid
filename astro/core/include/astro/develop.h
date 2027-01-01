@@ -28,6 +28,15 @@ struct DevelopOptions {
     double saturation = 1.15;    // chroma multiplier on the finished image
     double starSharpen = 0.4;    // fine unsharp amount on the star mask (sky)
     double maskSensitivity = 1.0; // galaxy mask sensitivity (thresholds scale by 1/sens)
+    // Output pixels per pixel of the logical 1x master canvas. Used to keep
+    // the physical scale of the chroma denoise independent of calibration
+    // binning / drizzle scale / preview downscaling (1 = full-res 1x canvas,
+    // 2 = full-res 2x drizzle canvas, ~0.27 = 1600 px preview of a 6024 px
+    // canvas, 0.5 = 2x-binned fast master).
+    double finishScale = 1.0;
+    // Physical sigma (in logical 1x master pixels) of the gamma-space chroma
+    // Gaussian; strong enough to suppress colour fringes/coloured star halos.
+    double chromaSigma = 15.0;
     bool showMasks = false;      // render a mask overlay preview (green galaxy, blue stars)
 
     // Generalized Hyperbolic Stretch parameters (stretch == "ghs").
