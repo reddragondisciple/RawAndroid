@@ -68,7 +68,7 @@ void printUsage() {
         "         --drizzle-pixfrac <0.1..0.95>  drizzle drop shrink (default 0.8)\n"
         "         --drizzle-sigma <k>            drizzle sigma-clipping kappa (default 2.5, 0 = off)\n"
         "         --drizzle-scale <1|2>          drizzle output scale (default 1; 2 = 2x super-resolution)\n"
-        "         --drizzle-backend cpu|vulkan|gles  drizzle compute backend (default cpu; GPU backends are weighted mean only)\n"
+        "         --drizzle-backend cpu|vulkan|gles  drizzle compute backend (default cpu; GPU supports sigma-clipping)\n"
         "  develop <master.json> --out <file.tif> [--preview <file.ppm>]\n"
         "         --wb camera|neutral|none       (default neutral)\n"
         "         --stretch auto|asinh|linear|mtf|ghs (default auto = Asinh)\n"
@@ -506,10 +506,6 @@ int doStack(const StackCliOptions& o) {
         };
         bool dzOk = false;
         if (o.drizzleBackend == "gles") {
-            if (o.drizzleSigma > 1e-6) {
-                std::cerr << "drizzle: GLES backend is weighted mean only; disabling sigma clipping\n";
-                dp.sigmaClip = 0.0;
-            }
             dzOk = stackFramesDrizzleGles(framesToStack, W, H, cset.cfa, dp, dr, err, dzProg);
             if (!dzOk) {
                 std::cerr << "drizzle GLES failed (" << err << "); falling back to CPU\n";
@@ -518,10 +514,6 @@ int doStack(const StackCliOptions& o) {
                 dzOk = stackFramesDrizzleCpu(framesToStack, W, H, cset.cfa, dp, dr, err, dzProg);
             }
         } else if (o.drizzleBackend == "vulkan") {
-            if (o.drizzleSigma > 1e-6) {
-                std::cerr << "drizzle: Vulkan backend is weighted mean only; disabling sigma clipping\n";
-                dp.sigmaClip = 0.0;
-            }
             dzOk = stackFramesDrizzleVulkan(framesToStack, W, H, cset.cfa, dp, dr, err, dzProg);
             if (!dzOk) {
                 std::cerr << "drizzle Vulkan failed (" << err << "); falling back to CPU\n";

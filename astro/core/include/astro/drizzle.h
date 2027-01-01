@@ -73,6 +73,27 @@ void finalizeDrizzleOutput(int outW, int outH, DrizzleResult& out,
                            long long hR, long long hG, long long hB,
                            double wsR, double wsG, double wsB);
 
+// Two-pass GPU sigma-clipping support. Pass 1 writes 9 planes:
+//   p0..p2 = sum R/G/B, p3..p5 = weight R/G/B, p6..p8 = sum(w*v^2) R/G/B.
+// prepareDrizzleClipStrip converts them in place into:
+//   p0..p2 = mean R/G/B (NaN for holes), p3..p5 = threshold R/G/B,
+//   p6..p11 = zeroed pass-2 accumulation planes (sums p6..p8, weights p9..p11).
+// It also accumulates hole counts and pass-1 weight sums for statistics.
+void prepareDrizzleClipStrip(size_t pixels, double kappa,
+                             float* p0, float* p1, float* p2, float* p3, float* p4, float* p5,
+                             float* p6, float* p7, float* p8, float* p9, float* p10, float* p11,
+                             long long& hR, long long& hG, long long& hB,
+                             double& wsR, double& wsG, double& wsB);
+
+// Pass 2 writes clipped sums/weights into p6..p8 (sums) and p9..p11 (weights);
+// p0..p5 hold mean/threshold from prepareDrizzleClipStrip.
+void finalizeDrizzleClipStrip(int outW, int outH, int y0, int stripH,
+                              const float* p0, const float* p1, const float* p2,
+                              const float* p3, const float* p4, const float* p5,
+                              const float* p6, const float* p7, const float* p8,
+                              const float* p9, const float* p10, const float* p11,
+                              DrizzleResult& out);
+
 // Optional GPU backends (fall back to CPU when unavailable).
 bool stackFramesDrizzleVulkan(const std::vector<StackFrame>& frames, int canvasW, int canvasH,
                               const CfaPattern& cfa, const DrizzleParams& params,

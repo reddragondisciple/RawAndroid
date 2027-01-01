@@ -161,7 +161,7 @@ class AstroController(
     fun selectProfile(value: String) {
         if (value == "ultra" && profile != "ultra") {
             drizzleScale = 2
-            drizzleGpu = false
+            drizzleGpu = true
         }
         profile = value
     }

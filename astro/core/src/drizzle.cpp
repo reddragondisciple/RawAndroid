@@ -323,6 +323,73 @@ bool stackFramesDrizzleCpu(const std::vector<StackFrame>& frames, int canvasW, i
 }
 
 
+void prepareDrizzleClipStrip(size_t pixels, double kappa,
+                             float* p0, float* p1, float* p2, float* p3, float* p4, float* p5,
+                             float* p6, float* p7, float* p8, float* p9, float* p10, float* p11,
+                             long long& hR, long long& hG, long long& hB,
+                             double& wsR, double& wsG, double& wsB) {
+    const float minWeight = 0.01f;
+    const float nanv = std::numeric_limits<float>::quiet_NaN();
+    for (size_t i = 0; i < pixels; ++i) {
+        const float sR = p0[i], sG = p1[i], sB = p2[i];
+        const float wR = p3[i], wG = p4[i], wB = p5[i];
+        const float qR = p6[i], qG = p7[i], qB = p8[i];
+        auto prep = [&](float s, float w, float q, float* muOut, float* thOut,
+                        long long& holes, double& wsum) {
+            wsum += static_cast<double>(w);
+            if (w > minWeight) {
+                const float mu = s / w;
+                const float var = std::max(0.0f, q / w - mu * mu);
+                const float th = kappa > 1e-9 ? static_cast<float>(kappa * std::sqrt(var)) : 0.0f;
+                *muOut = mu;
+                *thOut = th;
+            } else {
+                *muOut = nanv;
+                *thOut = 0.0f;
+                ++holes;
+            }
+        };
+        prep(sR, wR, qR, &p0[i], &p3[i], hR, wsR);
+        prep(sG, wG, qG, &p1[i], &p4[i], hG, wsG);
+        prep(sB, wB, qB, &p2[i], &p5[i], hB, wsB);
+        p6[i] = p7[i] = p8[i] = 0.0f;
+        p9[i] = p10[i] = p11[i] = 0.0f;
+    }
+}
+
+void finalizeDrizzleClipStrip(int outW, int outH, int y0, int stripH,
+                              const float* p0, const float* p1, const float* p2,
+                              const float* p3, const float* p4, const float* p5,
+                              const float* p6, const float* p7, const float* p8,
+                              const float* p9, const float* p10, const float* p11,
+                              DrizzleResult& out) {
+    (void)p3; (void)p4; (void)p5;
+    const size_t N = static_cast<size_t>(outW) * outH;
+    if (out.rgb.size() != N * 3) out.rgb.assign(N * 3, std::numeric_limits<float>::quiet_NaN());
+    out.width = outW;
+    out.height = outH;
+    const float minWeight = 0.01f;
+    const float nanv = std::numeric_limits<float>::quiet_NaN();
+    for (int r = 0; r < stripH; ++r) {
+        const int y = y0 + r;
+        if (y < 0 || y >= outH) continue;
+        const size_t rowIn = static_cast<size_t>(r) * outW;
+        const size_t rowOut = static_cast<size_t>(y) * outW;
+        for (int x = 0; x < outW; ++x) {
+            const size_t si = rowIn + x;
+            const size_t oi = (rowOut + x) * 3;
+            auto fin = [&](float mu, float sum, float w, size_t c) {
+                if (w > minWeight) out.rgb[oi + c] = sum / w;
+                else if (mu == mu) out.rgb[oi + c] = mu;
+                else out.rgb[oi + c] = nanv;
+            };
+            fin(p0[si], p6[si], p9[si], 0);
+            fin(p1[si], p7[si], p10[si], 1);
+            fin(p2[si], p8[si], p11[si], 2);
+        }
+    }
+}
+
 void normalizeDrizzleStrip(int outW, int outH, int y0, int stripH,
                            const float* sumR, const float* sumG, const float* sumB,
                            const float* wR, const float* wG, const float* wB,

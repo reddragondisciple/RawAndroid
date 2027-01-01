@@ -480,7 +480,6 @@ bool runPipeline(const Session& session, const json& opts, const std::string& ou
             const std::string dzBackend = opts.value("drizzleBackend", std::string("cpu"));
             bool dzOk = false;
             if (dzBackend == "vulkan" || dzBackend == "gles") {
-                dp.sigmaClip = 0.0; // GPU drizzle currently weighted mean only
                 if (dzBackend == "vulkan") dzOk = stackFramesDrizzleVulkan(g.frames, W, H, cfa, dp, drizzleOut, se);
                 else dzOk = stackFramesDrizzleGles(g.frames, W, H, cfa, dp, drizzleOut, se);
                 if (!dzOk) {

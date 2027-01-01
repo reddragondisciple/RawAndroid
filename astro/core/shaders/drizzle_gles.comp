@@ -1,19 +1,25 @@
 #version 310 es
 // astro-core GPU Bayer drizzle kernel (OpenGL ES 3.1 Compute): mirrored from
-// drizzle.comp; one invocation per
-// output pixel accumulates one frame's raw R/G/B deposits into six float
-// planes (sums and weights). Scale 1x or 2x, square drop with pixfrac.
+// drizzle.comp; one invocation per output pixel accumulates one frame's raw
+// R/G/B deposits into 12 float planes (pass 1 sums/weights/squares, pass 2
+// clipped sums/weights). Scale 1x or 2x, square drop with pixfrac.
 precision highp float;
 precision highp int;
 layout(local_size_x = 16, local_size_y = 16) in;
 
 layout(std430, binding = 0) readonly buffer FrameBuf { uint v[]; } frameB;
-layout(std430, binding = 1) buffer SumR { float v[]; } sumR;
-layout(std430, binding = 2) buffer SumG { float v[]; } sumG;
-layout(std430, binding = 3) buffer SumB { float v[]; } sumB;
-layout(std430, binding = 4) buffer WR { float v[]; } wR;
-layout(std430, binding = 5) buffer WG { float v[]; } wG;
-layout(std430, binding = 7) buffer WB { float v[]; } wB;
+layout(std430, binding = 1) buffer P0 { float v[]; } p0;
+layout(std430, binding = 2) buffer P1 { float v[]; } p1;
+layout(std430, binding = 3) buffer P2 { float v[]; } p2;
+layout(std430, binding = 4) buffer P3 { float v[]; } p3;
+layout(std430, binding = 5) buffer P4 { float v[]; } p4;
+layout(std430, binding = 7) buffer P5 { float v[]; } p5;
+layout(std430, binding = 8) buffer P6 { float v[]; } p6;
+layout(std430, binding = 9) buffer P7 { float v[]; } p7;
+layout(std430, binding = 10) buffer P8 { float v[]; } p8;
+layout(std430, binding = 11) buffer P9 { float v[]; } p9;
+layout(std430, binding = 12) buffer P10 { float v[]; } p10;
+layout(std430, binding = 13) buffer P11 { float v[]; } p11;
 layout(std430, binding = 6) readonly buffer ParamsBuf {
     int canvasW, canvasH, frameW, frameH, degree, mode, doReset;
     float cx, cy, scale, kappa;
@@ -36,16 +42,46 @@ uint readU16(uint idx) {
     return (idx & 1u) == 0u ? (w & 0xFFFFu) : (w >> 16u);
 }
 
-void addSample(int channel, int idx, float wgt, float val) {
+// Pass 1 (P.mode == 0): p0..p2 sums, p3..p5 weights, p6..p8 sum(w*v^2).
+void addSamplePass1(int channel, int idx, float wgt, float val) {
     if (channel == 0) {
-        sumR.v[idx] += wgt * val;
-        wR.v[idx] += wgt;
+        p0.v[idx] += wgt * val;
+        p3.v[idx] += wgt;
+        p6.v[idx] += wgt * val * val;
     } else if (channel == 1) {
-        sumG.v[idx] += wgt * val;
-        wG.v[idx] += wgt;
+        p1.v[idx] += wgt * val;
+        p4.v[idx] += wgt;
+        p7.v[idx] += wgt * val * val;
     } else {
-        sumB.v[idx] += wgt * val;
-        wB.v[idx] += wgt;
+        p2.v[idx] += wgt * val;
+        p5.v[idx] += wgt;
+        p8.v[idx] += wgt * val * val;
+    }
+}
+
+bool passesClip(int channel, int idx, float val) {
+    float mu;
+    float th;
+    if (channel == 0) { mu = p0.v[idx]; th = p3.v[idx]; }
+    else if (channel == 1) { mu = p1.v[idx]; th = p4.v[idx]; }
+    else { mu = p2.v[idx]; th = p5.v[idx]; }
+    if (!(mu == mu)) return false;
+    if (th > 0.0 && abs(val - mu) > th) return false;
+    return true;
+}
+
+// Pass 2 (P.mode == 1): p0..p2 means, p3..p5 thresholds; p6..p8 clipped sums,
+// p9..p11 clipped weights.
+void addSamplePass2(int channel, int idx, float wgt, float val) {
+    if (channel == 0) {
+        p6.v[idx] += wgt * val;
+        p9.v[idx] += wgt;
+    } else if (channel == 1) {
+        p7.v[idx] += wgt * val;
+        p10.v[idx] += wgt;
+    } else {
+        p8.v[idx] += wgt * val;
+        p11.v[idx] += wgt;
     }
 }
 
@@ -65,7 +101,14 @@ void deposit(int channel, int pxx, int pyy, float u, float v, float sx, float sy
     if (ox <= 0.0) return;
     float oy = min(v + halfOut, V + hw) - max(v - halfOut, V - hw);
     if (oy <= 0.0) return;
-    addSample(channel, idx, ox * oy, float(raw) * invScale);
+    float wgt = ox * oy;
+    float val = float(raw) * invScale;
+    if (P.mode == 0) {
+        addSamplePass1(channel, idx, wgt, val);
+    } else {
+        if (!passesClip(channel, idx, val)) return;
+        addSamplePass2(channel, idx, wgt, val);
+    }
 }
 
 void main() {

@@ -181,9 +181,9 @@
     <string name="astro_saved_delete">Удалить</string>
     <string name="astro_drizzle_pixfrac">Bayer drizzle: размер drop (pixfrac)</string>
     <string name="astro_drizzle_sigma">Bayer drizzle sigma-clip (κ, 0 = выкл.)</string>
-    <string name="astro_drizzle_note">Одна группа: CPU/Vulkan pull-drizzle в RGB-мастер; если дыр покрытия >5% (мало лайтов) — автоматический откат на bicubic CFA-стек. 2x даёт 2x разрешение, но мастер и память/время в 4 раза больше. GPU (Vulkan) — только взвешенное среднее (sigma-clip на GPU отключается).</string>
     <string name="astro_compare_single">Одиночный кадр</string>
     <string name="astro_compare_single_badge">Одиночный кадр · %1$s · встроенный JPEG</string>
     <string name="astro_profile_ultra">Ультра</string>
-    <string name="astro_profile_ultra_desc">Все лайты + флэты/дарки/биасы, poly3, 3 итерации sigma; Bayer drizzle 2× + sigma-clip (по умолчанию CPU, GPU отключает clip) — максимум деталей</string>
+    <string name="astro_profile_ultra_desc">Все лайты + флэты/дарки/биасы, poly3, 3 итерации sigma; Bayer drizzle 2× + sigma-clip (по умолчанию GPU Vulkan; CPU/GLES тоже поддерживаются) — максимум деталей</string>
+    <string name="astro_drizzle_note">Одна группа: CPU/Vulkan/GLES pull-drizzle с sigma-clipping; если дыр покрытия >5% (мало лайтов) — автоматический откат на bicubic CFA-стек. 2x даёт 2x разрешение, но мастер и память/время в 4 раза больше.</string>
 </resources>
