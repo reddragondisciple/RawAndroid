@@ -1045,6 +1045,7 @@ Java_ru_rawandroid_nativebridge_AstroNative_nativeDevelopToBitmap(JNIEnv* env, j
         dev.blackPoint = opts.value("black", -1.0);
         dev.whitePoint = opts.value("white", -1.0);
         dev.maxEdge = maxEdge;
+        dev.finishThreads = opts.value("finish_threads", 0);
         const double logicalOrigLong =
             static_cast<double>(std::max(W, H)) / static_cast<double>(std::max(1, dzScale)) *
             static_cast<double>(std::max(1, calibDown));
@@ -1169,6 +1170,7 @@ Java_ru_rawandroid_nativebridge_AstroNative_nativeAstroExportTiff(JNIEnv* env, j
         dev.blackPoint = opts.value("black", -1.0);
         dev.whitePoint = opts.value("white", -1.0);
         dev.maxEdge = maxEdge;
+        dev.finishThreads = opts.value("finish_threads", 0);
         const double logicalOrigLong =
             static_cast<double>(std::max(W, H)) / static_cast<double>(std::max(1, dzScale)) *
             static_cast<double>(std::max(1, calibDown));

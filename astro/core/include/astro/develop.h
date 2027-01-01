@@ -16,6 +16,7 @@ struct DevelopOptions {
     double blackPoint = -1.0; // < 0: auto
     double whitePoint = -1.0; // < 0: auto
     int maxEdge = 0;          // 0 = full resolution; >0 downscale output to this long edge
+    int finishThreads = 0;    // 0 = auto (parallel finishing bands; 1 = single-thread)
     bool removeGradient = false; // subtract smooth CFA background model (DBE) before levels
     // Finishing defaults tuned on M31 (calibrated astro stacks): edge-preserving
     // sky denoise, chroma denoise, masked galaxy detail enhancement and a mild

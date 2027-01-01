@@ -1357,6 +1357,7 @@ int cmdDevelop(const std::vector<std::string>& args, bool printHelp = true) {
         else if (a == "--black") { double v; if (!parseDouble(need("--black"), v)) return 2; o.dev.blackPoint = v; }
         else if (a == "--white") { double v; if (!parseDouble(need("--white"), v)) return 2; o.dev.whitePoint = v; }
         else if (a == "--max-edge") { int v; if (!parseInt(need("--max-edge"), v)) return 2; o.dev.maxEdge = v; }
+        else if (a == "--finish-threads") { int v; if (!parseInt(need("--finish-threads"), v)) return 2; o.dev.finishThreads = v; }
         else if (a.rfind("--", 0) != 0 && o.masterJson.empty()) o.masterJson = a;
         else { std::cerr << "unknown argument: " << a << "\n"; return 2; }
     }
@@ -1445,6 +1446,7 @@ int cmdRun(const std::vector<std::string>& args) {
         else if (a == "--black") { double v; if (!parseDouble(need("--black"), v)) return 2; dopt.dev.blackPoint = v; }
         else if (a == "--white") { double v; if (!parseDouble(need("--white"), v)) return 2; dopt.dev.whitePoint = v; }
         else if (a == "--max-edge") { int v; if (!parseInt(need("--max-edge"), v)) return 2; so.maxEdge = v; so.maxEdgeSet = true; }
+        else if (a == "--finish-threads") { int v; if (!parseInt(need("--finish-threads"), v)) return 2; dopt.dev.finishThreads = v; }
         else if (a.rfind("--", 0) != 0 && so.manifest.empty()) so.manifest = a;
         else { std::cerr << "unknown argument: " << a << "\n"; return 2; }
     }

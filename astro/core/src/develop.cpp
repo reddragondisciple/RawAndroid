@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <thread>
 #include <vector>
 
 namespace astro {
@@ -991,19 +992,9 @@ void postProcessRgb(T* data, int W, int H, int channels, T maxValue, const Devel
 
     const int radLocal = local > 1e-6 ? rLocalBox : 0;
     const int maxBehind = std::max({radLocal, rFine, rWide, rChroma, rBil});
-    const int rawAhead = radLocal + rBil;
-    const int ringSize = rawAhead + maxBehind + 16;
+    const int lookAhead = std::max({radLocal, rChroma, rWide, rFine});
+    const int ringSize = lookAhead + maxBehind + 2 * rBil + 4;
     const size_t plane = static_cast<size_t>(ringSize) * W;
-
-    std::vector<float> Yraw(plane), hCbH(chromaAmt > 1e-6 ? plane : 0),
-        hCrH(chromaAmt > 1e-6 ? plane : 0);
-    std::vector<float> Ybase(plane), Mrow(plane);
-    std::vector<float> YhF(useFine ? plane : 0), YhW(wide > 1e-6 ? plane : 0),
-        YhL(local > 1e-6 ? plane : 0);
-    std::vector<int> tag(ringSize, -1);
-    int rawLoaded = -1, baseReady = -1;
-
-    std::vector<float> tCb(W), tCr(W), acc(W), wsum(W), yOut(W), blur(W), cbOut(W), crOut(W);
 
     // Small Gaussian kernels (radii fixed: sigma 1.0 -> 3, sigma 2.5 -> 8).
     auto fixedKernel = [](double sigma, int rad) {
@@ -1020,238 +1011,282 @@ void postProcessRgb(T* data, int W, int H, int channels, T maxValue, const Devel
     const std::vector<float> kF = fixedKernel(1.0 * kscale, rFine);
     const std::vector<float> kW = fixedKernel(2.5 * kscale, rWide);
 
-    auto loadRaw = [&](int r) {
-        const int slot = r % ringSize;
-        tag[slot] = r;
-        const size_t base = static_cast<size_t>(slot) * W;
-        const T* src = data + static_cast<size_t>(r) * W * channels;
-        float* yr = Yraw.data() + base;
-        for (int x = 0; x < W; ++x) {
-            const double R = src[x * channels + 0] * invMax;
-            const double G = src[x * channels + 1] * invMax;
-            const double B = src[x * channels + 2] * invMax;
-            const double Y = 0.299 * R + 0.587 * G + 0.114 * B;
-            yr[x] = static_cast<float>(Y);
-            if (chromaAmt > 1e-6) {
-                tCb[x] = static_cast<float>(B - Y);
-                tCr[x] = static_cast<float>(R - Y);
-            }
-        }
-        if (chromaAmt > 1e-6) {
-            hgaussRow(tCb.data(), hCbH.data() + base, kChroma.data(), rChroma);
-            hgaussRow(tCr.data(), hCrH.data() + base, kChroma.data(), rChroma);
-        }
-    };
-    auto ensureRaw = [&](int upto) {
-        const int lim = std::min(H - 1, upto);
-        while (rawLoaded < lim) {
-            ++rawLoaded;
-            loadRaw(rawLoaded);
-        }
-    };
+    const size_t activePlanes = 3u + (chromaAmt > 1e-6 ? 2u : 0u) +
+                                (useFine ? 1u : 0u) + (wide > 1e-6 ? 1u : 0u) +
+                                (local > 1e-6 ? 1u : 0u);
+    const size_t perThreadBytes = activePlanes * plane * sizeof(float) + 8ull * W * sizeof(float);
+    int threads = opts.finishThreads > 0 ? opts.finishThreads
+                                         : static_cast<int>(std::thread::hardware_concurrency());
+    if (threads < 1) threads = 1;
+    threads = std::min(threads, 8);
+    if (threads > 1) {
+        const size_t ringBudget = 384ull * 1024 * 1024;
+        const int maxByMem = static_cast<int>(std::max<size_t>(1, ringBudget / std::max<size_t>(1, perThreadBytes)));
+        threads = std::min(threads, maxByMem);
+        if (threads > H / 8) threads = std::max(1, H / 8);
+    }
 
-    auto computeYbase = [&](int r) {
-        const int slot = r % ringSize;
-        const size_t base = static_cast<size_t>(slot) * W;
-        const float* yRaw = Yraw.data() + base;
-        float* yBaseRow = Ybase.data() + base;
-        float* mRow = Mrow.data() + base;
-        // Bilinear sample of the coarse mask grid along this row.
-        const float gy = (static_cast<float>(r) + 0.5f) / static_cast<float>(kBlock) - 0.5f;
-        const int j0 = static_cast<int>(std::floor(gy));
-        const float fy = gy - j0;
-        const int jA = std::clamp(j0, 0, gridNY - 1), jB = std::clamp(j0 + 1, 0, gridNY - 1);
-        const float* gRowA = maskGrid.data() + static_cast<size_t>(jA) * gridNX;
-        const float* gRowB = maskGrid.data() + static_cast<size_t>(jB) * gridNX;
-        for (int x = 0; x < W; ++x) {
-            const float gx = (static_cast<float>(x) + 0.5f) / static_cast<float>(kBlock) - 0.5f;
-            const int i0 = static_cast<int>(std::floor(gx));
-            const float fx = gx - i0;
-            const int iA = std::clamp(i0, 0, gridNX - 1), iB = std::clamp(i0 + 1, 0, gridNX - 1);
-            const float mA = gRowA[iA] * (1.0f - fx) + gRowA[iB] * fx;
-            const float mB = gRowB[iA] * (1.0f - fx) + gRowB[iB] * fx;
-            mRow[x] = mA * (1.0f - fy) + mB * fy;
-        }
-        if (lumaDn > 1e-6) {
-            std::fill(acc.begin(), acc.end(), 0.0f);
-            std::fill(wsum.begin(), wsum.end(), 0.0f);
-            for (int dy = -rBil; dy <= rBil; ++dy) {
-                const int rr = std::clamp(r + dy, 0, H - 1);
-                const float* qrow = Yraw.data() + static_cast<size_t>(rr % ringSize) * W;
-                for (int dx = -rBil; dx <= rBil; ++dx) {
-                    const float w0 = static_cast<float>(bilSpaceW[static_cast<size_t>(dy + rBil) * bilN + (dx + rBil)]);
-                    const int x0 = std::max(0, -dx), x1 = std::min(W, W - dx);
-                    if (x0 > 0) {
-                        const float yq = qrow[0];
-                        for (int x = 0; x < x0; ++x) {
-                            const float dyv = yq - yRaw[x];
-                            int li = static_cast<int>(std::fabs(dyv) * kRangeLutScale + 0.5f);
-                            if (li >= kRangeLutN) li = kRangeLutN - 1;
-                            const float w = w0 * rangeLut[li];
-                            acc[x] += w * yq;
-                            wsum[x] += w;
-                        }
-                    }
-                    if (x1 < W) {
-                        const float yq = qrow[W - 1];
-                        for (int x = x1; x < W; ++x) {
-                            const float dyv = yq - yRaw[x];
-                            int li = static_cast<int>(std::fabs(dyv) * kRangeLutScale + 0.5f);
-                            if (li >= kRangeLutN) li = kRangeLutN - 1;
-                            const float w = w0 * rangeLut[li];
-                            acc[x] += w * yq;
-                            wsum[x] += w;
-                        }
-                    }
-                    for (int x = x0; x < x1; ++x) {
-                        const float yq = qrow[x + dx];
-                        const float dyv = yq - yRaw[x];
-                        int li = static_cast<int>(std::fabs(dyv) * kRangeLutScale + 0.5f);
-                        if (li >= kRangeLutN) li = kRangeLutN - 1;
-                        const float w = w0 * rangeLut[li];
-                        acc[x] += w * yq;
-                        wsum[x] += w;
-                    }
-                }
-            }
-            for (int x = 0; x < W; ++x) {
-                const float yd = wsum[x] > 0.0f ? acc[x] / wsum[x] : yRaw[x];
-                const float m = mRow[x];
-                yBaseRow[x] = m * yRaw[x] + (1.0f - m) * (yRaw[x] + static_cast<float>(lumaDn) * (yd - yRaw[x]));
-            }
-        } else {
-            std::copy(yRaw, yRaw + W, yBaseRow);
-        }
-        if (useFine) hgaussRow(yBaseRow, YhF.data() + base, kF.data(), rFine);
-        if (wide > 1e-6) hgaussRow(yBaseRow, YhW.data() + base, kW.data(), rWide);
-        if (local > 1e-6) hboxRow(yBaseRow, YhL.data() + base, rLocalBox);
-    };
-    auto ensureYbase = [&](int upto) {
-        const int lim = std::min(H - 1, upto);
-        ensureRaw(std::min(H - 1, lim + rBil));
-        while (baseReady < lim) {
-            ++baseReady;
-            computeYbase(baseReady);
-        }
-    };
+    auto processBand = [&](int yStart, int yEnd, T* outBase) {
+        std::vector<float> Yraw(plane), hCbH(chromaAmt > 1e-6 ? plane : 0),
+            hCrH(chromaAmt > 1e-6 ? plane : 0);
+        std::vector<float> Ybase(plane), Mrow(plane);
+        std::vector<float> YhF(useFine ? plane : 0), YhW(wide > 1e-6 ? plane : 0),
+            YhL(local > 1e-6 ? plane : 0);
+        std::vector<float> tCb(W), tCr(W), acc(W), wsum(W), yOut(W), blur(W), cbOut(W), crOut(W);
+        const int startBase = std::max(0, yStart - maxBehind);
+        const int startRaw = std::max(0, startBase - rBil);
+        int rawLoaded = startRaw - 1;
+        int baseReady = startBase - 1;
 
-    for (int y = 0; y < H; ++y) {
-        ensureYbase(std::min(H - 1, y + std::max(radLocal, rChroma)));
-        ensureRaw(std::min(H - 1, y + rChroma));
-        const int slotY = y % ringSize;
-        const size_t baseY = static_cast<size_t>(slotY) * W;
-        const float* yBaseRow = Ybase.data() + baseY;
-        const float* mRow = Mrow.data() + baseY;
-        std::copy(yBaseRow, yBaseRow + W, yOut.begin());
-
-        auto vblur = [&](const std::vector<float>& src, const std::vector<float>& k,
-                         int rad, std::vector<float>& out) {
-            std::fill(out.begin(), out.end(), 0.0f);
-            for (int s = -rad; s <= rad; ++s) {
-                const int rr = std::clamp(y + s, 0, H - 1);
-                const float w = k[s + rad];
-                const float* row = src.data() + static_cast<size_t>(rr % ringSize) * W;
-                for (int x = 0; x < W; ++x) out[x] += w * row[x];
-            }
-        };
-        // Star mask: smoothstep in luminance above the sky block level
-        // (+0.11..+0.23 gamma luma) for sky pixels outside the galaxy mask.
-        const float starLo = skyBlockLevel + 0.11f, starInv = 1.0f / 0.12f;
-        auto starGate = [&](float y) {
-            float st = std::clamp((y - starLo) * starInv, 0.0f, 1.0f);
-            return st * st * (3.0f - 2.0f * st);
-        };
-        if (useFine) {
-            vblur(YhF, kF, rFine, blur);
-            for (int x = 0; x < W; ++x) {
-                const float m = mRow[x];
-                const float d = yBaseRow[x] - blur[x];
-                float w = 0.0f;
-                if (m > 0.0f && sharp > 1e-6)
-                    w += static_cast<float>(sharp) * m * std::sqrt(m);
-                if (m < 0.5f && starAmt > 1e-6)
-                    w += static_cast<float>(starAmt) * starGate(yBaseRow[x]) * (1.0f - m);
-                if (w > 0.0f) yOut[x] += w * d;
-            }
-        }
-        if (wide > 1e-6) {
-            vblur(YhW, kW, rWide, blur);
-            for (int x = 0; x < W; ++x) {
-                const float m = mRow[x];
-                if (m > 0.0f)
-                    yOut[x] += static_cast<float>(wide) * m * std::sqrt(m) * (yBaseRow[x] - blur[x]);
-            }
-        }
-        if (local > 1e-6) {
-            std::fill(blur.begin(), blur.end(), 0.0f);
-            for (int s = -rLocalBox; s <= rLocalBox; ++s) {
-                const int rr = std::clamp(y + s, 0, H - 1);
-                const float* row = YhL.data() + static_cast<size_t>(rr % ringSize) * W;
-                for (int x = 0; x < W; ++x) blur[x] += row[x];
-            }
-            const float inv = 1.0f / static_cast<float>(2 * rLocalBox + 1);
-            for (int x = 0; x < W; ++x) {
-                const float m = mRow[x];
-                if (m > 0.0f)
-                    yOut[x] += static_cast<float>(local) * m * std::sqrt(m) * (yBaseRow[x] - blur[x] * inv);
-            }
-        }
-        if (chromaAmt > 1e-6) {
-            std::fill(cbOut.begin(), cbOut.end(), 0.0f);
-            std::fill(crOut.begin(), crOut.end(), 0.0f);
-            for (int s = -rChroma; s <= rChroma; ++s) {
-                const int rr = std::clamp(y + s, 0, H - 1);
-                const float w = kChroma[s + rChroma];
-                const size_t rb = static_cast<size_t>(rr % ringSize) * W;
-                const float* cbRow = hCbH.data() + rb;
-                const float* crRow = hCrH.data() + rb;
-                for (int x = 0; x < W; ++x) {
-                    cbOut[x] += w * cbRow[x];
-                    crOut[x] += w * crRow[x];
-                }
-            }
-            for (int x = 0; x < W; ++x) {
-                cbOut[x] *= static_cast<float>(sat);
-                crOut[x] *= static_cast<float>(sat);
-            }
-        } else {
-            const T* src = data + static_cast<size_t>(y) * W * channels;
+        auto loadRaw = [&](int r) {
+            const int slot = r % ringSize;
+            const size_t base = static_cast<size_t>(slot) * W;
+            const T* src = data + static_cast<size_t>(r) * W * channels;
+            float* yr = Yraw.data() + base;
             for (int x = 0; x < W; ++x) {
                 const double R = src[x * channels + 0] * invMax;
                 const double G = src[x * channels + 1] * invMax;
                 const double B = src[x * channels + 2] * invMax;
                 const double Y = 0.299 * R + 0.587 * G + 0.114 * B;
-                cbOut[x] = static_cast<float>((B - Y) * sat);
-                crOut[x] = static_cast<float>((R - Y) * sat);
+                yr[x] = static_cast<float>(Y);
+                if (chromaAmt > 1e-6) {
+                    tCb[x] = static_cast<float>(B - Y);
+                    tCr[x] = static_cast<float>(R - Y);
+                }
+            }
+            if (chromaAmt > 1e-6) {
+                hgaussRow(tCb.data(), hCbH.data() + base, kChroma.data(), rChroma);
+                hgaussRow(tCr.data(), hCrH.data() + base, kChroma.data(), rChroma);
+            }
+        };
+        auto ensureRaw = [&](int upto) {
+            const int lim = std::min(H - 1, upto);
+            while (rawLoaded < lim) {
+                ++rawLoaded;
+                loadRaw(rawLoaded);
+            }
+        };
+
+        auto computeYbase = [&](int r) {
+            const int slot = r % ringSize;
+            const size_t base = static_cast<size_t>(slot) * W;
+            const float* yRaw = Yraw.data() + base;
+            float* yBaseRow = Ybase.data() + base;
+            float* mRow = Mrow.data() + base;
+            // Bilinear sample of the coarse mask grid along this row.
+            const float gy = (static_cast<float>(r) + 0.5f) / static_cast<float>(kBlock) - 0.5f;
+            const int j0 = static_cast<int>(std::floor(gy));
+            const float fy = gy - j0;
+            const int jA = std::clamp(j0, 0, gridNY - 1), jB = std::clamp(j0 + 1, 0, gridNY - 1);
+            const float* gRowA = maskGrid.data() + static_cast<size_t>(jA) * gridNX;
+            const float* gRowB = maskGrid.data() + static_cast<size_t>(jB) * gridNX;
+            for (int x = 0; x < W; ++x) {
+                const float gx = (static_cast<float>(x) + 0.5f) / static_cast<float>(kBlock) - 0.5f;
+                const int i0 = static_cast<int>(std::floor(gx));
+                const float fx = gx - i0;
+                const int iA = std::clamp(i0, 0, gridNX - 1), iB = std::clamp(i0 + 1, 0, gridNX - 1);
+                const float mA = gRowA[iA] * (1.0f - fx) + gRowA[iB] * fx;
+                const float mB = gRowB[iA] * (1.0f - fx) + gRowB[iB] * fx;
+                mRow[x] = mA * (1.0f - fy) + mB * fy;
+            }
+            if (lumaDn > 1e-6) {
+                std::fill(acc.begin(), acc.end(), 0.0f);
+                std::fill(wsum.begin(), wsum.end(), 0.0f);
+                for (int dy = -rBil; dy <= rBil; ++dy) {
+                    const int rr = std::clamp(r + dy, 0, H - 1);
+                    const float* qrow = Yraw.data() + static_cast<size_t>(rr % ringSize) * W;
+                    for (int dx = -rBil; dx <= rBil; ++dx) {
+                        const float w0 = static_cast<float>(bilSpaceW[static_cast<size_t>(dy + rBil) * bilN + (dx + rBil)]);
+                        const int x0 = std::max(0, -dx), x1 = std::min(W, W - dx);
+                        if (x0 > 0) {
+                            const float yq = qrow[0];
+                            for (int x = 0; x < x0; ++x) {
+                                const float dyv = yq - yRaw[x];
+                                int li = static_cast<int>(std::fabs(dyv) * kRangeLutScale + 0.5f);
+                                if (li >= kRangeLutN) li = kRangeLutN - 1;
+                                const float w = w0 * rangeLut[li];
+                                acc[x] += w * yq;
+                                wsum[x] += w;
+                            }
+                        }
+                        if (x1 < W) {
+                            const float yq = qrow[W - 1];
+                            for (int x = x1; x < W; ++x) {
+                                const float dyv = yq - yRaw[x];
+                                int li = static_cast<int>(std::fabs(dyv) * kRangeLutScale + 0.5f);
+                                if (li >= kRangeLutN) li = kRangeLutN - 1;
+                                const float w = w0 * rangeLut[li];
+                                acc[x] += w * yq;
+                                wsum[x] += w;
+                            }
+                        }
+                        for (int x = x0; x < x1; ++x) {
+                            const float yq = qrow[x + dx];
+                            const float dyv = yq - yRaw[x];
+                            int li = static_cast<int>(std::fabs(dyv) * kRangeLutScale + 0.5f);
+                            if (li >= kRangeLutN) li = kRangeLutN - 1;
+                            const float w = w0 * rangeLut[li];
+                            acc[x] += w * yq;
+                            wsum[x] += w;
+                        }
+                    }
+                }
+                for (int x = 0; x < W; ++x) {
+                    const float yd = wsum[x] > 0.0f ? acc[x] / wsum[x] : yRaw[x];
+                    const float m = mRow[x];
+                    yBaseRow[x] = m * yRaw[x] + (1.0f - m) * (yRaw[x] + static_cast<float>(lumaDn) * (yd - yRaw[x]));
+                }
+            } else {
+                std::copy(yRaw, yRaw + W, yBaseRow);
+            }
+            if (useFine) hgaussRow(yBaseRow, YhF.data() + base, kF.data(), rFine);
+            if (wide > 1e-6) hgaussRow(yBaseRow, YhW.data() + base, kW.data(), rWide);
+            if (local > 1e-6) hboxRow(yBaseRow, YhL.data() + base, rLocalBox);
+        };
+        auto ensureYbase = [&](int upto) {
+            const int lim = std::min(H - 1, upto);
+            ensureRaw(std::min(H - 1, lim + rBil));
+            while (baseReady < lim) {
+                ++baseReady;
+                computeYbase(baseReady);
+            }
+        };
+
+        for (int y = yStart; y < yEnd; ++y) {
+            ensureYbase(std::min(H - 1, y + lookAhead));
+            ensureRaw(std::min(H - 1, y + rChroma));
+            const int slotY = y % ringSize;
+            const size_t baseY = static_cast<size_t>(slotY) * W;
+            const float* yBaseRow = Ybase.data() + baseY;
+            const float* mRow = Mrow.data() + baseY;
+            std::copy(yBaseRow, yBaseRow + W, yOut.begin());
+
+            auto vblur = [&](const std::vector<float>& src, const std::vector<float>& k,
+                             int rad, std::vector<float>& out) {
+                std::fill(out.begin(), out.end(), 0.0f);
+                for (int s = -rad; s <= rad; ++s) {
+                    const int rr = std::clamp(y + s, 0, H - 1);
+                    const float w = k[s + rad];
+                    const float* row = src.data() + static_cast<size_t>(rr % ringSize) * W;
+                    for (int x = 0; x < W; ++x) out[x] += w * row[x];
+                }
+            };
+            // Star mask: smoothstep in luminance above the sky block level
+            // (+0.11..+0.23 gamma luma) for sky pixels outside the galaxy mask.
+            const float starLo = skyBlockLevel + 0.11f, starInv = 1.0f / 0.12f;
+            auto starGate = [&](float yv) {
+                float st = std::clamp((yv - starLo) * starInv, 0.0f, 1.0f);
+                return st * st * (3.0f - 2.0f * st);
+            };
+            if (useFine) {
+                vblur(YhF, kF, rFine, blur);
+                for (int x = 0; x < W; ++x) {
+                    const float m = mRow[x];
+                    const float d = yBaseRow[x] - blur[x];
+                    float w = 0.0f;
+                    if (m > 0.0f && sharp > 1e-6)
+                        w += static_cast<float>(sharp) * m * std::sqrt(m);
+                    if (m < 0.5f && starAmt > 1e-6)
+                        w += static_cast<float>(starAmt) * starGate(yBaseRow[x]) * (1.0f - m);
+                    if (w > 0.0f) yOut[x] += w * d;
+                }
+            }
+            if (wide > 1e-6) {
+                vblur(YhW, kW, rWide, blur);
+                for (int x = 0; x < W; ++x) {
+                    const float m = mRow[x];
+                    if (m > 0.0f)
+                        yOut[x] += static_cast<float>(wide) * m * std::sqrt(m) * (yBaseRow[x] - blur[x]);
+                }
+            }
+            if (local > 1e-6) {
+                std::fill(blur.begin(), blur.end(), 0.0f);
+                for (int s = -rLocalBox; s <= rLocalBox; ++s) {
+                    const int rr = std::clamp(y + s, 0, H - 1);
+                    const float* row = YhL.data() + static_cast<size_t>(rr % ringSize) * W;
+                    for (int x = 0; x < W; ++x) blur[x] += row[x];
+                }
+                const float inv = 1.0f / static_cast<float>(2 * rLocalBox + 1);
+                for (int x = 0; x < W; ++x) {
+                    const float m = mRow[x];
+                    if (m > 0.0f)
+                        yOut[x] += static_cast<float>(local) * m * std::sqrt(m) * (yBaseRow[x] - blur[x] * inv);
+                }
+            }
+            if (chromaAmt > 1e-6) {
+                std::fill(cbOut.begin(), cbOut.end(), 0.0f);
+                std::fill(crOut.begin(), crOut.end(), 0.0f);
+                for (int s = -rChroma; s <= rChroma; ++s) {
+                    const int rr = std::clamp(y + s, 0, H - 1);
+                    const float w = kChroma[s + rChroma];
+                    const size_t rb = static_cast<size_t>(rr % ringSize) * W;
+                    const float* cbRow = hCbH.data() + rb;
+                    const float* crRow = hCrH.data() + rb;
+                    for (int x = 0; x < W; ++x) {
+                        cbOut[x] += w * cbRow[x];
+                        crOut[x] += w * crRow[x];
+                    }
+                }
+                for (int x = 0; x < W; ++x) {
+                    cbOut[x] *= static_cast<float>(sat);
+                    crOut[x] *= static_cast<float>(sat);
+                }
+            } else {
+                const T* src = data + static_cast<size_t>(y) * W * channels;
+                for (int x = 0; x < W; ++x) {
+                    const double R = src[x * channels + 0] * invMax;
+                    const double G = src[x * channels + 1] * invMax;
+                    const double B = src[x * channels + 2] * invMax;
+                    const double Y = 0.299 * R + 0.587 * G + 0.114 * B;
+                    cbOut[x] = static_cast<float>((B - Y) * sat);
+                    crOut[x] = static_cast<float>((R - Y) * sat);
+                }
+            }
+            T* dstRow = outBase + static_cast<size_t>(y) * W * channels;
+            for (int x = 0; x < W; ++x) {
+                const double yout = yOut[x];
+                double R = std::clamp(yout + crOut[x], 0.0, 1.0);
+                double B = std::clamp(yout + cbOut[x], 0.0, 1.0);
+                double G = std::clamp((yout - 0.299 * R - 0.114 * B) / 0.587, 0.0, 1.0);
+                if (showMasks) {
+                    const double m = mRow[x];
+                    const double st = m < 0.5 ? static_cast<double>(starGate(yBaseRow[x])) * (1.0 - m) : 0.0;
+                    // Dim the processed image and tint active mask regions:
+                    // green = galaxy/nebula mask, blue = star sharpening mask.
+                    double r = R * 0.55, g = G * 0.55, b = B * 0.55;
+                    const double ga = 0.60 * m;
+                    r = r * (1.0 - ga) + 0.10 * ga;
+                    g = g * (1.0 - ga) + 0.95 * ga;
+                    b = b * (1.0 - ga) + 0.22 * ga;
+                    const double sa = 0.65 * st;
+                    r = r * (1.0 - sa) + 0.15 * sa;
+                    g = g * (1.0 - sa) + 0.45 * sa;
+                    b = b * (1.0 - sa) + 1.00 * sa;
+                    R = r; G = g; B = b;
+                }
+                T* p = dstRow + x * channels;
+                p[0] = static_cast<T>(std::lround(std::clamp(R, 0.0, 1.0) * maxValue));
+                p[1] = static_cast<T>(std::lround(std::clamp(G, 0.0, 1.0) * maxValue));
+                p[2] = static_cast<T>(std::lround(std::clamp(B, 0.0, 1.0) * maxValue));
             }
         }
-        T* dstRow = data + static_cast<size_t>(y) * W * channels;
-        for (int x = 0; x < W; ++x) {
-            const double yout = yOut[x];
-            double R = std::clamp(yout + crOut[x], 0.0, 1.0);
-            double B = std::clamp(yout + cbOut[x], 0.0, 1.0);
-            double G = std::clamp((yout - 0.299 * R - 0.114 * B) / 0.587, 0.0, 1.0);
-            if (showMasks) {
-                const double m = mRow[x];
-                const double st = m < 0.5 ? static_cast<double>(starGate(yBaseRow[x])) * (1.0 - m) : 0.0;
-                // Dim the processed image and tint active mask regions:
-                // green = galaxy/nebula mask, blue = star sharpening mask.
-                double r = R * 0.55, g = G * 0.55, b = B * 0.55;
-                const double ga = 0.60 * m;
-                r = r * (1.0 - ga) + 0.10 * ga;
-                g = g * (1.0 - ga) + 0.95 * ga;
-                b = b * (1.0 - ga) + 0.22 * ga;
-                const double sa = 0.65 * st;
-                r = r * (1.0 - sa) + 0.15 * sa;
-                g = g * (1.0 - sa) + 0.45 * sa;
-                b = b * (1.0 - sa) + 1.00 * sa;
-                R = r; G = g; B = b;
-            }
-            T* p = dstRow + x * channels;
-            p[0] = static_cast<T>(std::lround(std::clamp(R, 0.0, 1.0) * maxValue));
-            p[1] = static_cast<T>(std::lround(std::clamp(G, 0.0, 1.0) * maxValue));
-            p[2] = static_cast<T>(std::lround(std::clamp(B, 0.0, 1.0) * maxValue));
+    };
+
+    if (threads <= 1) {
+        processBand(0, H, data);
+    } else {
+        std::vector<T> outBuf(static_cast<size_t>(W) * H * channels);
+        const int rowsPerBand = (H + threads - 1) / threads;
+        std::vector<std::thread> workers;
+        workers.reserve(static_cast<size_t>(threads));
+        for (int t = 0; t < threads; ++t) {
+            const int y0 = t * rowsPerBand;
+            const int y1 = std::min(H, y0 + rowsPerBand);
+            if (y0 >= y1) break;
+            workers.emplace_back([&, y0, y1]() { processBand(y0, y1, outBuf.data()); });
         }
+        for (auto& th : workers) th.join();
+        std::copy(outBuf.begin(), outBuf.end(), data);
     }
 }
 
