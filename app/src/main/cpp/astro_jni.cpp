@@ -203,7 +203,8 @@ bool runPipeline(const Session& session, const json& opts, const std::string& ou
 
     const std::string profile = opts.value("profile", std::string("standard"));
     const bool fast = profile == "fast";
-    const bool maximum = profile == "max";
+    const bool ultra = profile == "ultra";
+    const bool maximum = profile == "max" || ultra;
     const std::string backendStr = opts.value("backend", std::string("auto"));
     ComputeBackend backend = ComputeBackend::Auto;
     if (!parseBackend(backendStr, backend)) {
@@ -221,7 +222,8 @@ bool runPipeline(const Session& session, const json& opts, const std::string& ou
         return false;
     }
     const std::string methodName = method == StackMethod::Mean ? "mean" : (method == StackMethod::Median ? "median" : "sigma");
-    std::string registerModel = opts.value("register", maximum ? std::string("poly2") : std::string("similarity"));
+    std::string registerModel = opts.value(
+        "register", ultra ? std::string("poly3") : (maximum ? std::string("poly2") : std::string("similarity")));
     int degree = 1;
     if (registerModel == "similarity") degree = 1;
     else if (registerModel == "poly2") degree = 2;
@@ -236,7 +238,7 @@ bool runPipeline(const Session& session, const json& opts, const std::string& ou
     const int maxCalibFrames = opts.value("maxCalibFrames", fast ? 8 : 0);
     const int exportMaxEdge = opts.value("exportMaxEdge", fast ? 2560 : 0);
     const double kappa = opts.value("kappa", 2.5);
-    const int iterations = opts.value("iterations", maximum ? 2 : 1);
+    const int iterations = opts.value("iterations", ultra ? 3 : (maximum ? 2 : 1));
     const double tolPx = opts.value("tol", 3.0);
     const int pauseMs = opts.value("pauseMs", 0);
 
@@ -473,7 +475,7 @@ bool runPipeline(const Session& session, const json& opts, const std::string& ou
             DrizzleParams dp;
             dp.pixfrac = opts.value("drizzlePixfrac", 0.8);
             dp.sigmaClip = opts.value("drizzleSigma", 2.5);
-            dp.scale = opts.value("drizzleScale", 1);
+            dp.scale = opts.value("drizzleScale", ultra ? 2 : 1);
             dp.cancel = &g_cancel;
             const std::string dzBackend = opts.value("drizzleBackend", std::string("cpu"));
             bool dzOk = false;
@@ -584,7 +586,7 @@ bool runPipeline(const Session& session, const json& opts, const std::string& ou
         masterType = "rgb";
         drizzleJson = {{"pixfrac", opts.value("drizzlePixfrac", 0.8)},
                        {"sigma_clip", opts.value("drizzleSigma", 2.5)},
-                       {"scale", opts.value("drizzleScale", 1)},
+                       {"scale", opts.value("drizzleScale", ultra ? 2 : 1)},
                        {"holes_r", drizzleOut.stats.holeFractionR}, {"holes_g", drizzleOut.stats.holeFractionG},
                        {"holes_b", drizzleOut.stats.holeFractionB},
                        {"mean_weight_r", drizzleOut.stats.meanWeightR},
@@ -608,7 +610,8 @@ bool runPipeline(const Session& session, const json& opts, const std::string& ou
     const int metaW = useDrizzle ? drizzleOut.width : W;
     const int metaH = useDrizzle ? drizzleOut.height : H;
     std::string writeErr = buildMasterJson(session, gs, hdr, profile, exportMaxEdge, registerModel, methodOut,
-                                           kappa, sp.iterations, pauseMs, useDrizzle ? std::string("cpu") : backendToString(backend),
+                                           kappa, sp.iterations, pauseMs,
+                                           useDrizzle ? opts.value("drizzleBackend", std::string("cpu")) : backendToString(backend),
                                            backendUsedOut, backendInfoOut, calibTotalSec, regSec,
                                            stackTotalSec, totalSec, frameReports, metaW, metaH, cfa,
                                            (fs::path(outDir) / (useDrizzle ? "master_rgb.f32" : "master.f32")).string(), meta,

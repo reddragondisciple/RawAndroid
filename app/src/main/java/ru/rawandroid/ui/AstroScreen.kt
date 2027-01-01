@@ -280,15 +280,16 @@ private fun AstroSetupView(
                 val calibFrames = frames.count { it.role == AstroRole.Darks || it.role == AstroRole.Flats || it.role == AstroRole.Bias }
                 val totalCacheFrames = selectedLights + calibFrames
                 val fast = controller.profile == "fast"
+                val maxLike = controller.profile == "max" || controller.profile == "ultra"
                 val perFrameMb = if (fast) 12 else 48
-                val masterMb = if (fast) 24 else if (controller.profile == "max") 278 * controller.drizzleScale * controller.drizzleScale else 97
+                val masterMb = if (fast) 24 else if (maxLike) 278 * controller.drizzleScale * controller.drizzleScale else 97
                 val cacheMb = totalCacheFrames * perFrameMb + masterMb
                 val backendFactor = if (controller.backend == "cpu") 1.6 else 1.0
                 val medianFactor = if (controller.method == "median") 1.5 else 1.0
                 val calibSec = totalCacheFrames * (if (fast) 0.12 else 0.27)
                 val regSec = selectedLights * (if (fast) 0.03 else 0.16)
-                val stackSec = if (fast) 0.25 else if (medianFactor > 1.0) 3.0 else 2.0
-                val developSec = if (fast) 0.7 else if (controller.profile == "max") 11.0 else 8.0
+                val stackSec = if (fast) 0.25 else if (controller.profile == "ultra") 35.0 else if (medianFactor > 1.0) 3.0 else 2.0
+                val developSec = if (fast) 0.7 else if (maxLike) 11.0 else 8.0
                 val estSec = ((calibSec + regSec + stackSec + developSec) * backendFactor * medianFactor).toInt().coerceAtLeast(1)
                 SectionCard(title = stringResource(R.string.astro_estimate_title)) {
                     Text(
@@ -326,6 +327,7 @@ private fun AstroSetupView(
                         ProfileChip("fast", R.string.astro_profile_fast, controller.profile) { controller.selectProfile(it) }
                         ProfileChip("standard", R.string.astro_profile_standard, controller.profile) { controller.selectProfile(it) }
                         ProfileChip("max", R.string.astro_profile_max, controller.profile) { controller.selectProfile(it) }
+                        ProfileChip("ultra", R.string.astro_profile_ultra, controller.profile) { controller.selectProfile(it) }
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
@@ -333,13 +335,14 @@ private fun AstroSetupView(
                             when (controller.profile) {
                                 "fast" -> R.string.astro_profile_fast_desc
                                 "max" -> R.string.astro_profile_max_desc
+                                "ultra" -> R.string.astro_profile_ultra_desc
                                 else -> R.string.astro_profile_standard_desc
                             }
                         ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (controller.profile == "max") {
+                    if (controller.profile == "max" || controller.profile == "ultra") {
                         Spacer(Modifier.height(4.dp))
                         ParamSlider(
                             label = stringResource(R.string.astro_drizzle_pixfrac),

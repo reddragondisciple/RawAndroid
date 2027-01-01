@@ -158,7 +158,13 @@ class AstroController(
         }
     }
 
-    fun selectProfile(value: String) { profile = value }
+    fun selectProfile(value: String) {
+        if (value == "ultra" && profile != "ultra") {
+            drizzleScale = 2
+            drizzleGpu = false
+        }
+        profile = value
+    }
     fun selectBackend(value: String) {
         backend = value
         refreshBackendInfo()

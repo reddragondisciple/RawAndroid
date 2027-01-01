@@ -184,4 +184,6 @@
     <string name="astro_drizzle_note">Single group: CPU/Vulkan pull-drizzle to RGB master; if coverage holes >5% (few lights) automatic fallback to bicubic CFA stack. 2x gives 2x resolution but 4x master size and much more RAM/time. GPU (Vulkan) is weighted mean only (sigma-clip is disabled on GPU).</string>
     <string name="astro_compare_single">Single light</string>
     <string name="astro_compare_single_badge">Single light · %1$s · embedded JPEG</string>
+    <string name="astro_profile_ultra">Ultra</string>
+    <string name="astro_profile_ultra_desc">All lights + flats/darks/bias, poly3, 3 sigma iterations; 2× Bayer drizzle + sigma clip (CPU default, GPU disables clip) — maximum detail</string>
 </resources>

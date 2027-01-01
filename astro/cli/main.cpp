@@ -49,7 +49,7 @@ void printUsage() {
         "  stack <manifest.json> --out <dir> [options]\n"
         "         --group <id> (default first)   exposure group to stack\n"
         "         --groups <id1,id2,...>         HDR: stack and blend multiple exposure groups in one canvas\n"
-        "         --profile fast|standard|max    processing profile (default standard)\n"
+        "         --profile fast|standard|max|ultra  processing profile (default standard)\n"
         "         --limit <N>                    use first N light frames (per group)\n"
         "         --method mean|median|sigma     stacking method (default sigma)\n"
         "         --kappa <K>                    sigma clipping threshold (default 2.5)\n"
@@ -233,7 +233,7 @@ struct StackCliOptions {
     std::string registerModel = "similarity";
     double tolPx = 3.0;
     CalibrationOptions calib;
-    std::string profile = "standard"; // fast | standard | max
+    std::string profile = "standard"; // fast | standard | max | ultra
     int maxEdge = 0;                  // develop downscale for profile fast (run)
     bool keepCache = false;
     bool quiet = false;
@@ -242,6 +242,7 @@ struct StackCliOptions {
     double drizzlePixfrac = 0.8;
     double drizzleSigma = 2.5;
     int drizzleScale = 1;
+    bool drizzleScaleSet = false;
     std::string drizzleBackend = "cpu";
     // Explicit-option tracking so profiles only fill unspecified values.
     bool limitSet = false, methodSet = false, kappaSet = false, iterationsSet = false;
@@ -249,7 +250,7 @@ struct StackCliOptions {
 };
 
 bool applyProfileDefaults(StackCliOptions& o, std::string& err) {
-    if (o.profile == "max" && !o.drizzleSet) o.drizzle = true;
+    if ((o.profile == "max" || o.profile == "ultra") && !o.drizzleSet) o.drizzle = true;
     if (o.profile == "fast") {
         if (!o.limitSet) o.limit = 15;
         if (!o.methodSet) o.stack.method = StackMethod::Mean;
@@ -269,8 +270,16 @@ bool applyProfileDefaults(StackCliOptions& o, std::string& err) {
         o.calib.downsample = 1;
         o.calib.maxCalibFrames = 0;
         if (!o.maxEdgeSet) o.maxEdge = 0;
+    } else if (o.profile == "ultra") {
+        if (!o.iterationsSet) o.stack.iterations = 3;
+        if (!o.registerSet) o.registerModel = "poly3";
+        if (!o.methodSet) o.stack.method = StackMethod::SigmaClip;
+        if (!o.drizzleScaleSet) o.drizzleScale = 2;
+        o.calib.downsample = 1;
+        o.calib.maxCalibFrames = 0;
+        if (!o.maxEdgeSet) o.maxEdge = 0;
     } else {
-        err = "unknown profile: " + o.profile + " (use fast|standard|max)";
+        err = "unknown profile: " + o.profile + " (use fast|standard|max|ultra)";
         return false;
     }
     return true;
@@ -1064,7 +1073,7 @@ int cmdStack(const std::vector<std::string>& args) {
         else if (a == "--drizzle") { o.drizzle = true; o.drizzleSet = true; }
         else if (a == "--drizzle-pixfrac") { double v; if (!parseDouble(need("--drizzle-pixfrac"), v)) return 2; o.drizzlePixfrac = v; }
         else if (a == "--drizzle-sigma") { double v; if (!parseDouble(need("--drizzle-sigma"), v)) return 2; o.drizzleSigma = v; }
-        else if (a == "--drizzle-scale") { int v; if (!parseInt(need("--drizzle-scale"), v)) return 2; o.drizzleScale = v; }
+        else if (a == "--drizzle-scale") { int v; if (!parseInt(need("--drizzle-scale"), v)) return 2; o.drizzleScale = v; o.drizzleScaleSet = true; }
         else if (a == "--drizzle-backend") o.drizzleBackend = need("--drizzle-backend");
         else if (a == "--quiet") o.quiet = true;
         else if (a.rfind("--", 0) != 0 && o.manifest.empty()) o.manifest = a;
@@ -1363,7 +1372,7 @@ int cmdRun(const std::vector<std::string>& args) {
         else if (a == "--drizzle") { so.drizzle = true; so.drizzleSet = true; }
         else if (a == "--drizzle-pixfrac") { double v; if (!parseDouble(need("--drizzle-pixfrac"), v)) return 2; so.drizzlePixfrac = v; }
         else if (a == "--drizzle-sigma") { double v; if (!parseDouble(need("--drizzle-sigma"), v)) return 2; so.drizzleSigma = v; }
-        else if (a == "--drizzle-scale") { int v; if (!parseInt(need("--drizzle-scale"), v)) return 2; so.drizzleScale = v; }
+        else if (a == "--drizzle-scale") { int v; if (!parseInt(need("--drizzle-scale"), v)) return 2; so.drizzleScale = v; so.drizzleScaleSet = true; }
         else if (a == "--drizzle-backend") so.drizzleBackend = need("--drizzle-backend");
         else if (a == "--wb") dopt.dev.wb = need("--wb");
         else if (a == "--stretch") dopt.dev.stretch = need("--stretch");
