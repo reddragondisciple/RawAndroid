@@ -247,6 +247,7 @@ struct StackCliOptions {
     // Explicit-option tracking so profiles only fill unspecified values.
     bool limitSet = false, methodSet = false, kappaSet = false, iterationsSet = false;
     bool registerSet = false, backendSet = false, maxEdgeSet = false;
+    bool calibClipSet = false;
 };
 
 bool applyProfileDefaults(StackCliOptions& o, std::string& err) {
@@ -271,6 +272,7 @@ bool applyProfileDefaults(StackCliOptions& o, std::string& err) {
         o.calib.maxCalibFrames = 0;
         if (!o.maxEdgeSet) o.maxEdge = 0;
     } else if (o.profile == "ultra") {
+        if (!o.calibClipSet) o.calib.clippedMasters = true;
         if (!o.iterationsSet) o.stack.iterations = 3;
         if (!o.registerSet) o.registerModel = "poly3";
         if (!o.methodSet) o.stack.method = StackMethod::SigmaClip;
@@ -1105,6 +1107,7 @@ int cmdStack(const std::vector<std::string>& args) {
         else if (a == "--dark") o.calib.darkMode = need("--dark");
         else if (a == "--flat") o.calib.flatMode = need("--flat");
         else if (a == "--bias") o.calib.biasMode = need("--bias");
+        else if (a == "--calib-clip") { const std::string v = need("--calib-clip"); o.calib.clippedMasters = (v == "1" || v == "true" || v == "on"); o.calibClipSet = true; }
         else if (a == "--no-hotpixels") o.calib.hotPixels = false;
         else if (a == "--strip") { int v; if (!parseInt(need("--strip"), v)) return 2; o.stack.stripHeight = v; }
         else if (a == "--threads") { int v; if (!parseInt(need("--threads"), v)) return 2; o.stack.threads = v; }
@@ -1405,6 +1408,7 @@ int cmdRun(const std::vector<std::string>& args) {
         else if (a == "--dark") so.calib.darkMode = need("--dark");
         else if (a == "--flat") so.calib.flatMode = need("--flat");
         else if (a == "--bias") so.calib.biasMode = need("--bias");
+        else if (a == "--calib-clip") { const std::string v = need("--calib-clip"); so.calib.clippedMasters = (v == "1" || v == "true" || v == "on"); so.calibClipSet = true; }
         else if (a == "--no-hotpixels") so.calib.hotPixels = false;
         else if (a == "--strip") { int v; if (!parseInt(need("--strip"), v)) return 2; so.stack.stripHeight = v; }
         else if (a == "--threads") { int v; if (!parseInt(need("--threads"), v)) return 2; so.stack.threads = v; }

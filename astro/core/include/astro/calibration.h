@@ -17,6 +17,7 @@ struct CalibrationOptions {
     bool hotPixels = true;
     int downsample = 1;             // 1 = full resolution, 2 = Bayer-preserving 2x bin
     int maxCalibFrames = 0;         // 0 = use all matching frames; >0 caps bias/dark/flat
+    bool clippedMasters = false;    // two-pass sigma-clipped bias/dark/flat masters (Ultra)
     const std::atomic<bool>* cancel = nullptr; // optional cooperative cancellation
     std::string cacheDir;           // directory for calibrated u16 frames
 };

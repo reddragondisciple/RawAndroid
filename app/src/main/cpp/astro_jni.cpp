@@ -302,6 +302,7 @@ bool runPipeline(const Session& session, const json& opts, const std::string& ou
         calib.hotPixels = opts.value("hotPixels", true);
         calib.downsample = downsample;
         calib.maxCalibFrames = maxCalibFrames;
+        calib.clippedMasters = opts.value("calibClip", ultra);
         calib.cancel = &g_cancel;
         calib.cacheDir = (fs::path(outDir) / ("cache_g" + std::to_string(g.group->id))).string();
         cb.send(0, 0, g.lights.size(), "group " + std::to_string(g.group->id) + ": building calibration");

@@ -34,44 +34,98 @@ struct MasterFrame {
     bool valid = false;
 };
 
-// Builds the mean of normalized frames (optionally subtracting a master and
-// adding channel-normalized flat handling is done by the caller).
+// Loads one normalized calibration frame into v (optionally subtracting a
+// master), validating dimensions and white level.
+bool loadCalibFrame(const Session& session, int idx, int W, int H, float white,
+                    const std::vector<float>* subtract, std::vector<float>& v,
+                    std::string& err, const std::atomic<bool>* cancel) {
+    if (cancel && cancel->load()) {
+        err = "cancelled";
+        return false;
+    }
+    CfaFrame f;
+    std::string e;
+    if (!loadCfaFrame(session.frames[idx].path, f, e)) {
+        err = "calibration frame failed: " + session.frames[idx].path + ": " + e;
+        return false;
+    }
+    if (f.width != W || f.height != H) {
+        err = "calibration frame has different dimensions: " + session.frames[idx].path;
+        return false;
+    }
+    if (std::fabs(f.white - white) > 0.01f * std::max(f.white, white)) {
+        err = "calibration frame has different white level: " + session.frames[idx].path;
+        return false;
+    }
+    const size_t N = static_cast<size_t>(W) * H;
+    v.resize(N);
+    const float inv = 1.0f / f.white;
+    if (subtract) {
+        for (size_t i = 0; i < N; ++i) v[i] = f.data[i] * inv - (*subtract)[i];
+    } else {
+        for (size_t i = 0; i < N; ++i) v[i] = f.data[i] * inv;
+    }
+    return true;
+}
+
+// Builds the mean of normalized frames, optionally with per-pixel sigma
+// clipping (two passes; used for Ultra calibration masters).
 bool buildMean(const std::vector<int>& indices, const Session& session, int W, int H, float white,
                const std::vector<float>* subtract, std::vector<float>& out, int& countUsed,
-               std::string& err, const std::atomic<bool>* cancel = nullptr) {
-    out.assign(static_cast<size_t>(W) * H, 0.0f);
-    countUsed = 0;
+               std::string& err, const std::atomic<bool>* cancel = nullptr, bool clipped = false) {
     const size_t N = static_cast<size_t>(W) * H;
-    for (int idx : indices) {
-        if (cancel && cancel->load()) {
-            err = "cancelled";
-            return false;
+    out.assign(N, 0.0f);
+    countUsed = 0;
+    if (indices.empty()) return true;
+    std::vector<float> v;
+    if (clipped && indices.size() >= 3) {
+        std::vector<float> sumsq(N, 0.0f);
+        for (int idx : indices) {
+            if (!loadCalibFrame(session, idx, W, H, white, subtract, v, err, cancel)) return false;
+            for (size_t i = 0; i < N; ++i) {
+                const float q = v[i];
+                out[i] += q;
+                sumsq[i] += q * q;
+            }
+            ++countUsed;
         }
-        CfaFrame f;
-        std::string e;
-        if (!loadCfaFrame(session.frames[idx].path, f, e)) {
-            err = "calibration frame failed: " + session.frames[idx].path + ": " + e;
-            return false;
-        }
-        if (f.width != W || f.height != H) {
-            err = "calibration frame has different dimensions: " + session.frames[idx].path;
-            return false;
-        }
-        if (std::fabs(f.white - white) > 0.01f * std::max(f.white, white)) {
-            err = "calibration frame has different white level: " + session.frames[idx].path;
-            return false;
-        }
-        const float inv = 1.0f / f.white;
+        const float invN = 1.0f / static_cast<float>(countUsed);
         for (size_t i = 0; i < N; ++i) {
-            float v = f.data[i] * inv;
-            if (subtract) v -= (*subtract)[i];
-            out[i] += v;
+            const float m = out[i] * invN;
+            out[i] = m;
+            if (countUsed > 1) {
+                const float sampleVar = std::max(
+                    0.0f, (sumsq[i] - static_cast<float>(countUsed) * m * m) /
+                              static_cast<float>(countUsed - 1));
+                sumsq[i] = 2.5f * std::sqrt(sampleVar);
+            } else {
+                sumsq[i] = 0.0f;
+            }
         }
+        std::vector<float> sum2(N, 0.0f);
+        std::vector<uint16_t> cnt(N, 0);
+        for (int idx : indices) {
+            if (!loadCalibFrame(session, idx, W, H, white, subtract, v, err, cancel)) return false;
+            for (size_t i = 0; i < N; ++i) {
+                if (sumsq[i] <= 1e-9f || std::fabs(v[i] - out[i]) <= sumsq[i]) {
+                    sum2[i] += v[i];
+                    ++cnt[i];
+                }
+            }
+        }
+        for (size_t i = 0; i < N; ++i) {
+            if (cnt[i] > 0) out[i] = sum2[i] / static_cast<float>(cnt[i]);
+        }
+        return true;
+    }
+    for (int idx : indices) {
+        if (!loadCalibFrame(session, idx, W, H, white, subtract, v, err, cancel)) return false;
+        for (size_t i = 0; i < N; ++i) out[i] += v[i];
         ++countUsed;
     }
     if (countUsed > 0) {
         const float invN = 1.0f / static_cast<float>(countUsed);
-        for (float& v : out) v *= invN;
+        for (float& x : out) x *= invN;
     }
     return true;
 }
@@ -201,22 +255,24 @@ bool calibrateLights(const Session& session, const std::vector<int>& lightIndice
     std::vector<int> biasIdx = selectRole(Role::Bias, opts.biasMode, false);
     std::vector<int> darkIdx = selectRole(Role::Darks, opts.darkMode, true);
     std::vector<int> flatIdx = selectRole(Role::Flats, opts.flatMode, false);
+    const bool didClip = opts.clippedMasters &&
+                         (biasIdx.size() >= 3 || darkIdx.size() >= 3 || flatIdx.size() >= 3);
 
     std::vector<float> masterBias, masterDark, masterFlat;
     int usedBias = 0, usedDark = 0, usedFlat = 0;
 
     if (!biasIdx.empty()) {
-        if (!buildMean(biasIdx, session, W, H, white, nullptr, masterBias, usedBias, err, opts.cancel)) return false;
+        if (!buildMean(biasIdx, session, W, H, white, nullptr, masterBias, usedBias, err, opts.cancel, opts.clippedMasters)) return false;
         out.usedBias = usedBias > 0;
     }
     if (!darkIdx.empty()) {
         const std::vector<float>* sub = out.usedBias ? &masterBias : nullptr;
-        if (!buildMean(darkIdx, session, W, H, white, sub, masterDark, usedDark, err, opts.cancel)) return false;
+        if (!buildMean(darkIdx, session, W, H, white, sub, masterDark, usedDark, err, opts.cancel, opts.clippedMasters)) return false;
         out.usedDark = usedDark > 0;
     }
     if (!flatIdx.empty()) {
         const std::vector<float>* sub = out.usedBias ? &masterBias : nullptr;
-        if (!buildMean(flatIdx, session, W, H, white, sub, masterFlat, usedFlat, err, opts.cancel)) return false;
+        if (!buildMean(flatIdx, session, W, H, white, sub, masterFlat, usedFlat, err, opts.cancel, opts.clippedMasters)) return false;
         if (usedFlat > 0) {
             double med[4], mad[4];
             channelMedianMad(masterFlat, W, H, cfa, med, mad);
@@ -333,7 +389,8 @@ bool calibrateLights(const Session& session, const std::vector<int>& lightIndice
                   ", dark frames: " + std::to_string(out.nDark) +
                   ", flat frames: " + std::to_string(out.nFlat) +
                   (out.usedDark ? ", hot pixels: " + std::to_string(out.nHotPixels) : "") +
-                  (ds == 2 ? ", downsample: 2x" : "");
+                  (ds == 2 ? ", downsample: 2x" : "") +
+                  (didClip ? ", sigma-clipped masters" : "");
     return true;
 }
 
