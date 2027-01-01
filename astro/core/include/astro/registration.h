@@ -48,4 +48,12 @@ RegistrationResult registerStars(const std::vector<Star>& refStars,
                                  int degreeRequested = 1,
                                  double tolPx = 3.0);
 
+// Frame quality scoring used by the Ultra profile:
+// weight in [0.05, 1.0] from inlier fraction and registration RMS (before
+// normalization to mean 1 within a light group), and an outlier gate relative
+// to the group's median inlier count / RMS.
+double frameQualityWeight(int inliers, int checked, double rms);
+bool frameQualityOutlier(int inliers, int checked, double rms,
+                         double medianInliers, double medianRms);
+
 }  // namespace astro

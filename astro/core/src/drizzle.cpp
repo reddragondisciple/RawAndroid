@@ -142,6 +142,7 @@ bool stackFramesDrizzleCpu(const std::vector<StackFrame>& frames, int canvasW, i
             auto scan = [&](int phase) {
                 for (int f = 0; f < nFrames; ++f) {
                     const StackFrame& sf = frames[f];
+                    const double frameWeight = static_cast<double>(sf.weight);
                     wl.init(sf.warp);
                     const int fw = sf.frameWidth, fh = sf.frameHeight;
                     const uint16_t* src = maps[f].data();
@@ -170,7 +171,7 @@ bool stackFramesDrizzleCpu(const std::vector<StackFrame>& frames, int canvasW, i
                                 if (ox <= 0.0) return;
                                 const double oy = std::min(v + halfOut, V + hw) - std::max(v - halfOut, V - hw);
                                 if (oy <= 0.0) return;
-                                const float wgt = static_cast<float>(ox * oy);
+                                const float wgt = static_cast<float>(ox * oy * frameWeight);
                                 const float val = static_cast<float>(raw) * invNorm;
                                 if (phase == 0) {
                                     if (ch == 0) { sR[idx] += wgt * val; wR[idx] += wgt; qR[idx] += wgt * val * val; }

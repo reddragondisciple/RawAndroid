@@ -29,6 +29,7 @@ layout(std430, binding = 6) readonly buffer ParamsBuf {
     int drizzleScale;
     int rowOffset;
     int stripRows;
+    float frameWeight;
 } P;
 
 const uint INVALID_U16 = 65535u;
@@ -98,7 +99,7 @@ void deposit(int channel, int pxx, int pyy, float u, float v, float sx, float sy
     if (ox <= 0.0) return;
     float oy = min(v + halfOut, V + hw) - max(v - halfOut, V - hw);
     if (oy <= 0.0) return;
-    float wgt = ox * oy;
+    float wgt = ox * oy * P.frameWeight;
     float val = float(raw) * invScale;
     if (P.mode == 0) {
         addSamplePass1(channel, idx, wgt, val);

@@ -525,6 +525,7 @@ bool stackFramesDrizzleGles(const std::vector<StackFrame>& frames, int canvasW, 
             p.drizzleScale = scale;
             p.rowOffset = y0;
             p.stripRows = stripH;
+            p.frameWeight = frames[frameIdx].weight;
             if (!gparams.upload(&p, sizeof(p), err)) return false;
             const size_t bytes = static_cast<size_t>(frames[frameIdx].frameWidth) *
                                  frames[frameIdx].frameHeight * 2u;

@@ -25,10 +25,11 @@ struct StackParamsGpu {
     int32_t drizzleScale;
     int32_t rowOffset;
     int32_t stripRows;
+    float frameWeight;
 };
 
-static_assert(sizeof(StackParamsGpu) == 7 * 4 + 4 * 4 + 80 + 48 + 16, "unexpected StackParamsGpu layout");
-static_assert(sizeof(StackParamsGpu) == 188, "StackParamsGpu must be tightly packed");
+static_assert(sizeof(StackParamsGpu) == 7 * 4 + 4 * 4 + 80 + 48 + 20, "unexpected StackParamsGpu layout");
+static_assert(sizeof(StackParamsGpu) == 192, "StackParamsGpu must be tightly packed");
 
 // Shader modes (see stack.comp).
 enum : int {
@@ -57,6 +58,7 @@ inline void fillParams(StackParamsGpu& p, int canvasW, int canvasH, const StackF
     p.drizzleScale = 1;
     p.rowOffset = 0;
     p.stripRows = canvasH;
+    p.frameWeight = 1.0f;
     for (int i = 0; i < 10; ++i) {
         p.ax[i] = static_cast<float>(sf.warp.ax[i]);
         p.ay[i] = static_cast<float>(sf.warp.ay[i]);

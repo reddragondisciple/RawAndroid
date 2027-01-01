@@ -419,28 +419,98 @@ bool runPipeline(const Session& session, const json& opts, const std::string& ou
             setError("registration: reference selection failed");
             return false;
         }
+        struct JQFrame {
+            StackFrame sf;
+            json report;
+            bool ref = false;
+            int inliers = 0;
+            int checked = 0;
+            double rms = 0.0;
+            double rawWeight = 1.0;
+        };
+        std::vector<JQFrame> qframes;
         {
             const FlatRef& fr = flat[bestRefFlat];
-            StackFrame sf;
-            sf.calibratedPath = gs[fr.gi].cset.files[fr.li];
-            sf.frameWidth = W;
-            sf.frameHeight = H;
-            sf.warp = Warp::identity();
-            gs[fr.gi].frames.push_back(sf);
-            frameReports.push_back(frameReportFor(session, fr.sessionIndex, nullptr, allStars[bestRefFlat].size()));
+            JQFrame q;
+            q.sf.calibratedPath = gs[fr.gi].cset.files[fr.li];
+            q.sf.frameWidth = W;
+            q.sf.frameHeight = H;
+            q.sf.warp = Warp::identity();
+            q.report = frameReportFor(session, fr.sessionIndex, nullptr, allStars[bestRefFlat].size());
+            q.ref = true;
+            q.rawWeight = 1.0;
+            qframes.push_back(std::move(q));
         }
         for (int i = 0; i < nAll; ++i) {
             if (i == bestRefFlat) continue;
             const FlatRef& fr = flat[i];
             const RegistrationResult& rr = bestResults[i];
             if (!rr.ok) continue;
-            StackFrame sf;
-            sf.calibratedPath = gs[fr.gi].cset.files[fr.li];
-            sf.frameWidth = W;
-            sf.frameHeight = H;
-            sf.warp = rr.warp;
-            gs[fr.gi].frames.push_back(sf);
-            frameReports.push_back(frameReportFor(session, fr.sessionIndex, &rr, allStars[i].size()));
+            JQFrame q;
+            q.sf.calibratedPath = gs[fr.gi].cset.files[fr.li];
+            q.sf.frameWidth = W;
+            q.sf.frameHeight = H;
+            q.sf.warp = rr.warp;
+            q.inliers = rr.inliers;
+            q.checked = rr.checked;
+            q.rms = rr.rms;
+            q.rawWeight = frameQualityWeight(rr.inliers, rr.checked, rr.rms);
+            q.report = frameReportFor(session, fr.sessionIndex, &rr, allStars[i].size());
+            qframes.push_back(std::move(q));
+        }
+        if (ultra && !hdr && qframes.size() >= 4) {
+            auto medianOf = [](std::vector<double> v) {
+                if (v.empty()) return 0.0;
+                const size_t mid = v.size() / 2;
+                std::nth_element(v.begin(), v.begin() + mid, v.end());
+                return v[mid];
+            };
+            std::vector<double> inl, rmsv;
+            for (const auto& q : qframes) {
+                if (q.ref) continue;
+                inl.push_back(q.inliers);
+                rmsv.push_back(q.rms);
+            }
+            const double medInl = medianOf(inl);
+            const double medRms = medianOf(rmsv);
+            std::vector<JQFrame> kept;
+            kept.reserve(qframes.size());
+            int rejected = 0;
+            for (auto& q : qframes) {
+                if (!q.ref && frameQualityOutlier(q.inliers, q.checked, q.rms, medInl, medRms)) {
+                    ++rejected;
+                    __android_log_print(ANDROID_LOG_INFO, "AstroEngine",
+                                        "Ultra quality gate: rejecting frame idx %d (inliers %d/%d, rms %.3f px)",
+                                        q.report.value("index", -1), q.inliers, q.checked, q.rms);
+                    continue;
+                }
+                kept.push_back(std::move(q));
+            }
+            if (kept.size() >= 3) qframes.swap(kept);
+            double meanW = 0.0;
+            for (const auto& q : qframes) meanW += q.rawWeight;
+            meanW /= static_cast<double>(qframes.size());
+            if (meanW < 1e-6) meanW = 1.0;
+            for (auto& q : qframes) {
+                q.sf.weight = static_cast<float>(std::clamp(q.rawWeight / meanW, 0.1, 2.5));
+                q.report["weight"] = q.sf.weight;
+                q.report["quality_weight"] = q.rawWeight;
+            }
+            __android_log_print(ANDROID_LOG_INFO, "AstroEngine",
+                                "Ultra quality: %zu frames, %d rejected; median inliers %.0f, median rms %.3f px",
+                                qframes.size(), rejected, medInl, medRms);
+        }
+        for (auto& q : qframes) {
+            // Find the group via calibrated path prefix (single group for non-HDR;
+            // HDR frames retain default weight 1.0).
+            int gi = bestRefFlat >= 0 ? flat[bestRefFlat].gi : 0;
+            if (hdr) {
+                for (size_t k = 0; k < flat.size(); ++k) {
+                    if (gs[flat[k].gi].cset.files[flat[k].li] == q.sf.calibratedPath) { gi = flat[k].gi; break; }
+                }
+            }
+            gs[gi].frames.push_back(std::move(q.sf));
+            frameReports.push_back(std::move(q.report));
         }
         cb.send(1, 2 * nAll, 2 * nAll, "registration complete");
     }

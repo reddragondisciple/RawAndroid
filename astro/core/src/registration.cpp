@@ -630,4 +630,20 @@ RegistrationResult registerStars(const std::vector<Star>& refStars,
     return res;
 }
 
+
+double frameQualityWeight(int inliers, int checked, double rms) {
+    const double inlierFrac = checked > 0 ? std::clamp(static_cast<double>(inliers) / checked, 0.0, 1.0) : 0.0;
+    const double r = std::max(0.0, rms);
+    const double rmsFactor = 1.0 / (1.0 + (r / 0.75) * (r / 0.75));
+    return std::clamp(inlierFrac * rmsFactor, 0.05, 1.0);
+}
+
+bool frameQualityOutlier(int inliers, int checked, double rms,
+                         double medianInliers, double medianRms) {
+    (void)checked;
+    const double inlierLimit = std::max(8.0, 0.5 * medianInliers);
+    const double rmsLimit = std::max(1.0, 4.0 * medianRms);
+    return static_cast<double>(inliers) < inlierLimit || rms > rmsLimit;
+}
+
 }  // namespace astro

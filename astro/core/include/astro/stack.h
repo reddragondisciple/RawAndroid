@@ -35,6 +35,7 @@ struct StackFrame {
     int frameWidth = 0;
     int frameHeight = 0;
     Warp warp; // canvas -> frame
+    float weight = 1.0f; // per-frame quality weight (used by drizzle)
 };
 
 struct StackResult {

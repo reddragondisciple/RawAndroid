@@ -434,15 +434,27 @@ int doStack(const StackCliOptions& o) {
             std::cerr << "registration: reference selection failed\n";
             return 1;
         }
-        {
+        struct QFrame {
             StackFrame sf;
-            sf.calibratedPath = cset.files[bestRef];
-            sf.frameWidth = W;
-            sf.frameHeight = H;
-            sf.warp = Warp::identity();
-            framesToStack.push_back(sf);
-            frameReports.push_back({{"index", cset.lightFrameIndices[bestRef]}, {"method", "reference"},
-                                    {"stars", allStars[bestRef].size()}});
+            json report;
+            bool ref = false;
+            int inliers = 0;
+            int checked = 0;
+            double rms = 0.0;
+            double rawWeight = 1.0;
+        };
+        std::vector<QFrame> qframes;
+        {
+            QFrame q;
+            q.sf.calibratedPath = cset.files[bestRef];
+            q.sf.frameWidth = W;
+            q.sf.frameHeight = H;
+            q.sf.warp = Warp::identity();
+            q.report = {{"index", cset.lightFrameIndices[bestRef]}, {"method", "reference"},
+                        {"stars", allStars[bestRef].size()}};
+            q.ref = true;
+            q.rawWeight = 1.0;
+            qframes.push_back(q);
             std::cout << "  reference frame " << bestRef << " ("
                       << fs::path(session.frames[cset.lightFrameIndices[bestRef]].path).filename().string()
                       << "), stars: " << allStars[bestRef].size() << "\n";
@@ -455,24 +467,69 @@ int doStack(const StackCliOptions& o) {
                 std::cout << "  frame " << i << " (" << fname << "): SKIPPED (" << rr.message << ")\n";
                 continue;
             }
-            StackFrame sf;
-            sf.calibratedPath = cset.files[i];
-            sf.frameWidth = W;
-            sf.frameHeight = H;
-            sf.warp = rr.warp;
-            framesToStack.push_back(sf);
+            QFrame q;
+            q.sf.calibratedPath = cset.files[i];
+            q.sf.frameWidth = W;
+            q.sf.frameHeight = H;
+            q.sf.warp = rr.warp;
+            q.inliers = rr.inliers;
+            q.checked = rr.checked;
+            q.rms = rr.rms;
+            q.rawWeight = frameQualityWeight(rr.inliers, rr.checked, rr.rms);
+            q.report = {{"index", cset.lightFrameIndices[i]}, {"method", rr.method},
+                        {"inliers", rr.inliers}, {"checked", rr.checked}, {"rms", rr.rms},
+                        {"stars", allStars[i].size()},
+                        {"warp", {{"degree", rr.warp.degree},
+                                  {"ax", std::vector<double>(rr.warp.ax, rr.warp.ax + 10)},
+                                  {"ay", std::vector<double>(rr.warp.ay, rr.warp.ay + 10)}}}};
+            qframes.push_back(std::move(q));
             std::cout << "  frame " << i << " (" << fname << "): " << rr.method << ", inliers " << rr.inliers
                       << "/" << rr.checked << ", rms " << rr.rms << " px\n";
-            json fr;
-            fr["index"] = cset.lightFrameIndices[i];
-            fr["method"] = rr.method;
-            fr["inliers"] = rr.inliers;
-            fr["checked"] = rr.checked;
-            fr["rms"] = rr.rms;
-            fr["stars"] = allStars[i].size();
-            fr["warp"] = {{"degree", rr.warp.degree}, {"ax", std::vector<double>(rr.warp.ax, rr.warp.ax + 10)},
-                          {"ay", std::vector<double>(rr.warp.ay, rr.warp.ay + 10)}};
-            frameReports.push_back(fr);
+        }
+        if (o.profile == "ultra" && qframes.size() >= 4) {
+            auto medianOf = [](std::vector<double> v) {
+                if (v.empty()) return 0.0;
+                const size_t mid = v.size() / 2;
+                std::nth_element(v.begin(), v.begin() + mid, v.end());
+                return v[mid];
+            };
+            std::vector<double> inl, rmsv;
+            for (const auto& q : qframes) {
+                if (q.ref) continue;
+                inl.push_back(q.inliers);
+                rmsv.push_back(q.rms);
+            }
+            const double medInl = medianOf(inl);
+            const double medRms = medianOf(rmsv);
+            std::vector<QFrame> kept;
+            kept.reserve(qframes.size());
+            for (auto& q : qframes) {
+                if (!q.ref && frameQualityOutlier(q.inliers, q.checked, q.rms, medInl, medRms)) {
+                    const int f0 = q.report.value("index", -1);
+                    std::cout << "  frame idx " << f0 << ": SKIPPED by Ultra quality gate (inliers "
+                              << q.inliers << "/" << q.checked << ", rms " << q.rms << " px)\n";
+                    continue;
+                }
+                kept.push_back(std::move(q));
+            }
+            if (kept.size() >= 3 && kept.size() < qframes.size()) {
+                qframes.swap(kept);
+            } else if (kept.size() >= 3) {
+                qframes.swap(kept);
+            }
+            double meanW = 0.0;
+            for (const auto& q : qframes) meanW += q.rawWeight;
+            meanW /= static_cast<double>(qframes.size());
+            if (meanW < 1e-6) meanW = 1.0;
+            for (auto& q : qframes) {
+                q.sf.weight = static_cast<float>(std::clamp(q.rawWeight / meanW, 0.1, 2.5));
+                q.report["weight"] = q.sf.weight;
+                q.report["quality_weight"] = q.rawWeight;
+            }
+        }
+        for (auto& q : qframes) {
+            framesToStack.push_back(std::move(q.sf));
+            frameReports.push_back(std::move(q.report));
         }
         starMaps.clear();
         if (framesToStack.size() < 2) {
