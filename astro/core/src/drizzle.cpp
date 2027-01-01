@@ -323,22 +323,40 @@ bool stackFramesDrizzleCpu(const std::vector<StackFrame>& frames, int canvasW, i
 }
 
 
-void finalizeDrizzlePlanes(int outW, int outH, const float* sumR, const float* sumG, const float* sumB,
-                           const float* wR, const float* wG, const float* wB, DrizzleResult& out) {
+void normalizeDrizzleStrip(int outW, int outH, int y0, int stripH,
+                           const float* sumR, const float* sumG, const float* sumB,
+                           const float* wR, const float* wG, const float* wB,
+                           DrizzleResult& out, long long& hR, long long& hG, long long& hB,
+                           double& wsR, double& wsG, double& wsB) {
+    const size_t N = static_cast<size_t>(outW) * outH;
+    if (out.rgb.size() != N * 3) out.rgb.assign(N * 3, std::numeric_limits<float>::quiet_NaN());
+    out.width = outW;
+    out.height = outH;
+    const double minWeight = 0.01;
+    for (int r = 0; r < stripH; ++r) {
+        const int y = y0 + r;
+        if (y < 0 || y >= outH) continue;
+        const size_t rowIn = static_cast<size_t>(r) * outW;
+        const size_t rowOut = static_cast<size_t>(y) * outW;
+        for (int x = 0; x < outW; ++x) {
+            const size_t si = rowIn + x;
+            const size_t oi = (rowOut + x) * 3;
+            const float wr = wR[si], wg = wG[si], wb = wB[si];
+            wsR += wr; wsG += wg; wsB += wb;
+            if (wr > minWeight) out.rgb[oi + 0] = sumR[si] / wr; else ++hR;
+            if (wg > minWeight) out.rgb[oi + 1] = sumG[si] / wg; else ++hG;
+            if (wb > minWeight) out.rgb[oi + 2] = sumB[si] / wb; else ++hB;
+        }
+    }
+}
+
+void finalizeDrizzleOutput(int outW, int outH, DrizzleResult& out,
+                           long long hR, long long hG, long long hB,
+                           double wsR, double wsG, double wsB) {
     const size_t N = static_cast<size_t>(outW) * outH;
     out.width = outW;
     out.height = outH;
-    out.rgb.assign(N * 3, std::numeric_limits<float>::quiet_NaN());
-    const double minWeight = 0.01;
-    long long hR = 0, hG = 0, hB = 0;
-    double wsR = 0.0, wsG = 0.0, wsB = 0.0;
-    for (size_t i = 0; i < N; ++i) {
-        const float wr = wR[i], wg = wG[i], wb = wB[i];
-        wsR += wr; wsG += wg; wsB += wb;
-        if (wr > minWeight) out.rgb[i * 3 + 0] = sumR[i] / wr; else ++hR;
-        if (wg > minWeight) out.rgb[i * 3 + 1] = sumG[i] / wg; else ++hG;
-        if (wb > minWeight) out.rgb[i * 3 + 2] = sumB[i] / wb; else ++hB;
-    }
+    if (out.rgb.size() != N * 3) out.rgb.assign(N * 3, std::numeric_limits<float>::quiet_NaN());
     out.stats.holeFractionR = static_cast<double>(hR) / static_cast<double>(N);
     out.stats.holeFractionG = static_cast<double>(hG) / static_cast<double>(N);
     out.stats.holeFractionB = static_cast<double>(hB) / static_cast<double>(N);
@@ -375,6 +393,17 @@ void finalizeDrizzlePlanes(int outW, int outH, const float* sumR, const float* s
         out.stats.holesFilled = hR + hG + hB;
         for (float& v : out.rgb) if (v != v) v = 0.0f;
     }
+}
+
+void finalizeDrizzlePlanes(int outW, int outH, const float* sumR, const float* sumG, const float* sumB,
+                           const float* wR, const float* wG, const float* wB, DrizzleResult& out) {
+    out.rgb.clear();
+    out.rgb.shrink_to_fit();
+    long long hR = 0, hG = 0, hB = 0;
+    double wsR = 0.0, wsG = 0.0, wsB = 0.0;
+    normalizeDrizzleStrip(outW, outH, 0, outH, sumR, sumG, sumB, wR, wG, wB, out,
+                          hR, hG, hB, wsR, wsG, wsB);
+    finalizeDrizzleOutput(outW, outH, out, hR, hG, hB, wsR, wsG, wsB);
 }
 
 }  // namespace astro

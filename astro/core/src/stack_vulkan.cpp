@@ -648,7 +648,18 @@ bool stackFramesDrizzleVulkan(const std::vector<StackFrame>& frames, int canvasW
             return false;
         }
     }
-    const VkDeviceSize bytesN = static_cast<VkDeviceSize>(N) * sizeof(float);
+    // Storage-buffer bindings must stay within the device's
+    // maxStorageBufferRange (128 MiB on many mobile GPUs, which 2x drizzle
+    // accumulation planes exceed). Process the output in horizontal strips
+    // that fit the limit and finalize each strip into the full RGB result.
+    const VkDeviceSize maxRange = std::max<VkDeviceSize>(
+        4, static_cast<VkDeviceSize>(props.limits.maxStorageBufferRange));
+    const size_t rowsFit = std::max<size_t>(
+        1, static_cast<size_t>((maxRange / sizeof(float)) / static_cast<VkDeviceSize>(outW)));
+    const int stripRows = static_cast<int>(std::min<size_t>(static_cast<size_t>(outH), rowsFit));
+    const size_t stripPixels = static_cast<size_t>(outW) * static_cast<size_t>(stripRows);
+    const VkDeviceSize stripBytes = static_cast<VkDeviceSize>(stripPixels) * sizeof(float);
+    const int nStrips = (outH + stripRows - 1) / stripRows;
     vk.buffers.reserve(8);
     auto addBuffer = [&](VkDeviceSize bytes, VkStack::Buffer*& slot) -> bool {
         vk.buffers.emplace_back();
@@ -657,12 +668,12 @@ bool stackFramesDrizzleVulkan(const std::vector<StackFrame>& frames, int canvasW
         return true;
     };
     if (!addBuffer(static_cast<VkDeviceSize>(maxFrameBytes), vk.frameBuf)) return false;
-    if (!addBuffer(bytesN, vk.sumBuf)) return false;
-    if (!addBuffer(bytesN, vk.sumSqBuf)) return false;
-    if (!addBuffer(bytesN, vk.countBuf)) return false;
-    if (!addBuffer(bytesN, vk.meanBuf)) return false;
-    if (!addBuffer(bytesN, vk.sdBuf)) return false;
-    if (!addBuffer(bytesN, vk.extraBuf)) return false;
+    if (!addBuffer(stripBytes, vk.sumBuf)) return false;
+    if (!addBuffer(stripBytes, vk.sumSqBuf)) return false;
+    if (!addBuffer(stripBytes, vk.countBuf)) return false;
+    if (!addBuffer(stripBytes, vk.meanBuf)) return false;
+    if (!addBuffer(stripBytes, vk.sdBuf)) return false;
+    if (!addBuffer(stripBytes, vk.extraBuf)) return false;
     if (!addBuffer(sizeof(gpu::StackParamsGpu), vk.paramsBuf)) return false;
     vk.maxFrameBytes = maxFrameBytes;
     vk.canvasPixels = N;
@@ -685,63 +696,79 @@ bool stackFramesDrizzleVulkan(const std::vector<StackFrame>& frames, int canvasW
         }
         vkUpdateDescriptorSets(vk.device, 8, writes, 0, nullptr);
     }
-    // Clear six accumulation planes (the binding permutation: sums in
-    // sum/sumSq/count buffers, weights in mean/sd/extra buffers).
-    std::memset(vk.sumBuf->mapped, 0, static_cast<size_t>(bytesN));
-    std::memset(vk.sumSqBuf->mapped, 0, static_cast<size_t>(bytesN));
-    std::memset(vk.countBuf->mapped, 0, static_cast<size_t>(bytesN));
-    std::memset(vk.meanBuf->mapped, 0, static_cast<size_t>(bytesN));
-    std::memset(vk.sdBuf->mapped, 0, static_cast<size_t>(bytesN));
-    std::memset(vk.extraBuf->mapped, 0, static_cast<size_t>(bytesN));
     const uint32_t gx = static_cast<uint32_t>((outW + gpu::kLocalSizeX - 1) / gpu::kLocalSizeX);
-    const uint32_t gy = static_cast<uint32_t>((outH + gpu::kLocalSizeY - 1) / gpu::kLocalSizeY);
     const auto t0 = std::chrono::steady_clock::now();
-    for (int i = 0; i < nFrames; ++i) {
-        if (params.cancel && params.cancel->load()) { err = "cancelled"; return false; }
-        gpu::StackParamsGpu p;
-        gpu::fillParams(p, outW, outH, frames[i], cfa, 0, 0, 0.0);
-        p.pixfrac = static_cast<float>(std::clamp(params.pixfrac, 0.1, 0.95));
-        p.drizzleScale = scale;
-        std::memcpy(vk.paramsBuf->mapped, &p, sizeof(p));
-        const size_t bytes = static_cast<size_t>(frames[i].frameWidth) * frames[i].frameHeight * 2u;
-        if (bytes > vk.maxFrameBytes) { err = "frame larger than GPU buffer"; return false; }
-        std::memcpy(vk.frameBuf->mapped, maps[i].data(), bytes);
-        if (bytes < vk.maxFrameBytes)
-            std::memset(static_cast<unsigned char*>(vk.frameBuf->mapped) + bytes, 0,
-                        static_cast<size_t>(vk.maxFrameBytes - bytes));
-        vkResetCommandBuffer(vk.cmd, 0);
-        VkCommandBufferBeginInfo bi{};
-        bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-        bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        if (vkBeginCommandBuffer(vk.cmd, &bi) != VK_SUCCESS) { err = "vkBeginCommandBuffer failed"; return false; }
-        vkCmdBindPipeline(vk.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk.drizzlePipeline);
-        vkCmdBindDescriptorSets(vk.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk.pipeLayout, 0, 1, &vk.ds, 0, nullptr);
-        vkCmdDispatch(vk.cmd, gx, gy, 1);
-        if (vkEndCommandBuffer(vk.cmd) != VK_SUCCESS) { err = "vkEndCommandBuffer failed"; return false; }
-        VkSubmitInfo si{};
-        si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-        si.commandBufferCount = 1;
-        si.pCommandBuffers = &vk.cmd;
-        if (vkQueueSubmit(vk.queue, 1, &si, VK_NULL_HANDLE) != VK_SUCCESS ||
-            vkQueueWaitIdle(vk.queue) != VK_SUCCESS) {
-            err = "vkQueueSubmit/Wait failed";
-            return false;
+    long long hR = 0, hG = 0, hB = 0;
+    double wsR = 0.0, wsG = 0.0, wsB = 0.0;
+    const int totalOps = nStrips * nFrames;
+    int doneOps = 0;
+    for (int st = 0; st < nStrips; ++st) {
+        const int y0 = st * stripRows;
+        const int stripH = std::min(stripRows, outH - y0);
+        if (st > 0) {
+            if (vkQueueWaitIdle(vk.queue) != VK_SUCCESS) { err = "vkQueueWaitIdle failed"; return false; }
         }
-        if (progress) {
-            DrizzleProgress dp;
-            dp.done = i + 1;
-            dp.total = nFrames;
-            dp.elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-            progress(dp);
+        // Clear six accumulation planes (sums in sum/sumSq/count buffers,
+        // weights in mean/sd/extra buffers).
+        std::memset(vk.sumBuf->mapped, 0, static_cast<size_t>(stripBytes));
+        std::memset(vk.sumSqBuf->mapped, 0, static_cast<size_t>(stripBytes));
+        std::memset(vk.countBuf->mapped, 0, static_cast<size_t>(stripBytes));
+        std::memset(vk.meanBuf->mapped, 0, static_cast<size_t>(stripBytes));
+        std::memset(vk.sdBuf->mapped, 0, static_cast<size_t>(stripBytes));
+        std::memset(vk.extraBuf->mapped, 0, static_cast<size_t>(stripBytes));
+        const uint32_t gy = static_cast<uint32_t>((stripH + gpu::kLocalSizeY - 1) / gpu::kLocalSizeY);
+        for (int i = 0; i < nFrames; ++i) {
+            if (params.cancel && params.cancel->load()) { err = "cancelled"; return false; }
+            gpu::StackParamsGpu p;
+            gpu::fillParams(p, outW, outH, frames[i], cfa, 0, 0, 0.0);
+            p.pixfrac = static_cast<float>(std::clamp(params.pixfrac, 0.1, 0.95));
+            p.drizzleScale = scale;
+            p.rowOffset = y0;
+            p.stripRows = stripH;
+            std::memcpy(vk.paramsBuf->mapped, &p, sizeof(p));
+            const size_t bytes = static_cast<size_t>(frames[i].frameWidth) * frames[i].frameHeight * 2u;
+            if (bytes > vk.maxFrameBytes) { err = "frame larger than GPU buffer"; return false; }
+            std::memcpy(vk.frameBuf->mapped, maps[i].data(), bytes);
+            if (bytes < vk.maxFrameBytes)
+                std::memset(static_cast<unsigned char*>(vk.frameBuf->mapped) + bytes, 0,
+                            static_cast<size_t>(vk.maxFrameBytes - bytes));
+            vkResetCommandBuffer(vk.cmd, 0);
+            VkCommandBufferBeginInfo bi{};
+            bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+            bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            if (vkBeginCommandBuffer(vk.cmd, &bi) != VK_SUCCESS) { err = "vkBeginCommandBuffer failed"; return false; }
+            vkCmdBindPipeline(vk.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk.drizzlePipeline);
+            vkCmdBindDescriptorSets(vk.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk.pipeLayout, 0, 1, &vk.ds, 0, nullptr);
+            vkCmdDispatch(vk.cmd, gx, gy, 1);
+            if (vkEndCommandBuffer(vk.cmd) != VK_SUCCESS) { err = "vkEndCommandBuffer failed"; return false; }
+            VkSubmitInfo si{};
+            si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+            si.commandBufferCount = 1;
+            si.pCommandBuffers = &vk.cmd;
+            if (vkQueueSubmit(vk.queue, 1, &si, VK_NULL_HANDLE) != VK_SUCCESS ||
+                vkQueueWaitIdle(vk.queue) != VK_SUCCESS) {
+                err = "vkQueueSubmit/Wait failed";
+                return false;
+            }
+            ++doneOps;
+            if (progress) {
+                DrizzleProgress dp;
+                dp.done = doneOps;
+                dp.total = totalOps;
+                dp.elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                progress(dp);
+            }
         }
+        normalizeDrizzleStrip(outW, outH, y0, stripH,
+                              static_cast<const float*>(vk.sumBuf->mapped),
+                              static_cast<const float*>(vk.sumSqBuf->mapped),
+                              static_cast<const float*>(vk.countBuf->mapped),
+                              static_cast<const float*>(vk.meanBuf->mapped),
+                              static_cast<const float*>(vk.sdBuf->mapped),
+                              static_cast<const float*>(vk.extraBuf->mapped),
+                              out, hR, hG, hB, wsR, wsG, wsB);
     }
-    finalizeDrizzlePlanes(outW, outH,
-                          static_cast<const float*>(vk.sumBuf->mapped),
-                          static_cast<const float*>(vk.sumSqBuf->mapped),
-                          static_cast<const float*>(vk.countBuf->mapped),
-                          static_cast<const float*>(vk.meanBuf->mapped),
-                          static_cast<const float*>(vk.sdBuf->mapped),
-                          static_cast<const float*>(vk.extraBuf->mapped), out);
+    finalizeDrizzleOutput(outW, outH, out, hR, hG, hB, wsR, wsG, wsB);
     out.stats.frames = nFrames;
     out.backend = "vulkan-drizzle";
     return true;

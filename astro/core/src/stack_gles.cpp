@@ -25,6 +25,9 @@
 namespace astro {
 
 #ifdef ASTRO_HAVE_GLES
+#ifndef GL_MAX_SHADER_STORAGE_BLOCK_SIZE
+#define GL_MAX_SHADER_STORAGE_BLOCK_SIZE 0x90DE
+#endif
 
 namespace {
 
@@ -157,6 +160,18 @@ struct GlBuffer {
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, id);
         glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, bytes, data);
         return checkGl("glBufferSubData", err);
+    }
+    bool clear(std::string& err) {
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, id);
+        void* p = glMapBufferRange(GL_SHADER_STORAGE_BUFFER, 0, size,
+                                   GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT);
+        if (!p) {
+            err = "GLES glMapBufferRange(clear) failed";
+            return false;
+        }
+        std::memset(p, 0, static_cast<size_t>(size));
+        glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+        return checkGl("glUnmapBuffer(clear)", err);
     }
 };
 
@@ -412,7 +427,6 @@ bool stackFramesDrizzleGles(const std::vector<StackFrame>& frames, int canvasW, 
     if (frames.empty()) { err = "no frames to drizzle"; return false; }
     const int scale = (params.scale >= 2) ? 2 : 1;
     const int outW = canvasW * scale, outH = canvasH * scale;
-    const size_t N = static_cast<size_t>(outW) * outH;
     const int nFrames = static_cast<int>(frames.size());
     std::vector<MappedU16> maps(nFrames);
     size_t maxFrameBytes = 0;
@@ -450,8 +464,20 @@ bool stackFramesDrizzleGles(const std::vector<StackFrame>& frames, int canvasW, 
         return false;
     }
     glUseProgram(program);
-    const GLsizeiptr bytesN = static_cast<GLsizeiptr>(N * sizeof(float));
-    std::vector<unsigned char> zeros(N * sizeof(float), 0);
+    // The compute shader's storage blocks must fit GL_MAX_SHADER_STORAGE_BLOCK_SIZE
+    // (often 128 MiB on mobile GLES drivers); process the output in horizontal
+    // strips that fit and finalize each strip into the full RGB result.
+    GLint64 maxBlock = 0;
+    glGetInteger64v(GL_MAX_SHADER_STORAGE_BLOCK_SIZE, &maxBlock);
+    while (glGetError() != GL_NO_ERROR) {}
+    if (maxBlock < 16) maxBlock = 128ll * 1024 * 1024;
+    const size_t rowsFit = std::max<size_t>(
+        1, static_cast<size_t>((maxBlock / static_cast<GLint64>(sizeof(float))) /
+                                static_cast<GLint64>(outW)));
+    const int stripRows = static_cast<int>(std::min<size_t>(static_cast<size_t>(outH), rowsFit));
+    const size_t stripPixels = static_cast<size_t>(outW) * static_cast<size_t>(stripRows);
+    const GLsizeiptr stripBytes = static_cast<GLsizeiptr>(stripPixels * sizeof(float));
+    const int nStrips = (outH + stripRows - 1) / stripRows;
     GLuint frameBuf = 0;
     GlBuffer sum, sumSq, count, mean, sd, extra, gparams;
     bool bufOk = true;
@@ -459,12 +485,12 @@ bool stackFramesDrizzleGles(const std::vector<StackFrame>& frames, int canvasW, 
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, frameBuf);
     glBufferData(GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>(maxFrameBytes), nullptr, GL_DYNAMIC_DRAW);
     bufOk = bufOk && checkGl("drizzle frame buffer", err);
-    bufOk = bufOk && sum.create(bytesN, zeros.data(), err);
-    bufOk = bufOk && sumSq.create(bytesN, zeros.data(), err);
-    bufOk = bufOk && count.create(bytesN, zeros.data(), err);
-    bufOk = bufOk && mean.create(bytesN, zeros.data(), err);
-    bufOk = bufOk && sd.create(bytesN, zeros.data(), err);
-    bufOk = bufOk && extra.create(bytesN, zeros.data(), err);
+    bufOk = bufOk && sum.create(stripBytes, nullptr, err);
+    bufOk = bufOk && sumSq.create(stripBytes, nullptr, err);
+    bufOk = bufOk && count.create(stripBytes, nullptr, err);
+    bufOk = bufOk && mean.create(stripBytes, nullptr, err);
+    bufOk = bufOk && sd.create(stripBytes, nullptr, err);
+    bufOk = bufOk && extra.create(stripBytes, nullptr, err);
     bufOk = bufOk && gparams.create(static_cast<GLsizeiptr>(sizeof(gpu::StackParamsGpu)), nullptr, err);
     auto cleanup = [&]() {
         if (frameBuf) glDeleteBuffers(1, &frameBuf);
@@ -483,53 +509,73 @@ bool stackFramesDrizzleGles(const std::vector<StackFrame>& frames, int canvasW, 
         glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, extra.id);
     };
     const GLuint gx = static_cast<GLuint>((outW + gpu::kLocalSizeX - 1) / gpu::kLocalSizeX);
-    const GLuint gy = static_cast<GLuint>((outH + gpu::kLocalSizeY - 1) / gpu::kLocalSizeY);
     const auto t0 = std::chrono::steady_clock::now();
-    for (int i = 0; i < nFrames; ++i) {
-        if (params.cancel && params.cancel->load()) { err = "cancelled"; cleanup(); return false; }
-        gpu::StackParamsGpu p;
-        gpu::fillParams(p, outW, outH, frames[i], cfa, 0, 0, 0.0);
-        p.pixfrac = static_cast<float>(std::clamp(params.pixfrac, 0.1, 0.95));
-        p.drizzleScale = scale;
-        if (!gparams.upload(&p, sizeof(p), err)) { cleanup(); return false; }
-        const size_t bytes = static_cast<size_t>(frames[i].frameWidth) * frames[i].frameHeight * 2u;
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, frameBuf);
-        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, static_cast<GLsizeiptr>(bytes), maps[i].data());
-        if (!checkGl("drizzle frame upload", err)) { cleanup(); return false; }
-        bindAll();
-        glDispatchCompute(gx, gy, 1);
-        glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-        glFinish();
-        if (!checkGl("drizzle glDispatchCompute", err)) { cleanup(); return false; }
-        if (progress) {
-            DrizzleProgress dp;
-            dp.done = i + 1;
-            dp.total = nFrames;
-            dp.elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-            progress(dp);
-        }
-    }
-    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
+    long long hR = 0, hG = 0, hB = 0;
+    double wsR = 0.0, wsG = 0.0, wsB = 0.0;
+    const int totalOps = nStrips * nFrames;
+    int doneOps = 0;
     GLuint ids[6] = {sum.id, sumSq.id, count.id, mean.id, sd.id, extra.id};
-    const float* ptr[6] = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
-    bool mapOk = true;
-    for (int b = 0; b < 6; ++b) {
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, ids[b]);
-        ptr[b] = static_cast<const float*>(glMapBufferRange(GL_SHADER_STORAGE_BUFFER, 0, bytesN, GL_MAP_READ_BIT));
-        if (!ptr[b]) { err = "GLES drizzle glMapBufferRange failed"; mapOk = false; break; }
+    for (int st = 0; st < nStrips; ++st) {
+        const int y0 = st * stripRows;
+        const int stripH = std::min(stripRows, outH - y0);
+        if (params.cancel && params.cancel->load()) { err = "cancelled"; cleanup(); return false; }
+        if (!sum.clear(err) || !sumSq.clear(err) || !count.clear(err) ||
+            !mean.clear(err) || !sd.clear(err) || !extra.clear(err)) {
+            cleanup();
+            return false;
+        }
+        const GLuint gy = static_cast<GLuint>((stripH + gpu::kLocalSizeY - 1) / gpu::kLocalSizeY);
+        for (int i = 0; i < nFrames; ++i) {
+            if (params.cancel && params.cancel->load()) { err = "cancelled"; cleanup(); return false; }
+            gpu::StackParamsGpu p;
+            gpu::fillParams(p, outW, outH, frames[i], cfa, 0, 0, 0.0);
+            p.pixfrac = static_cast<float>(std::clamp(params.pixfrac, 0.1, 0.95));
+            p.drizzleScale = scale;
+            p.rowOffset = y0;
+            p.stripRows = stripH;
+            if (!gparams.upload(&p, sizeof(p), err)) { cleanup(); return false; }
+            const size_t bytes = static_cast<size_t>(frames[i].frameWidth) * frames[i].frameHeight * 2u;
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, frameBuf);
+            glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, static_cast<GLsizeiptr>(bytes), maps[i].data());
+            if (!checkGl("drizzle frame upload", err)) { cleanup(); return false; }
+            bindAll();
+            glDispatchCompute(gx, gy, 1);
+            glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+            glFinish();
+            if (!checkGl("drizzle glDispatchCompute", err)) { cleanup(); return false; }
+            ++doneOps;
+            if (progress) {
+                DrizzleProgress dp;
+                dp.done = doneOps;
+                dp.total = totalOps;
+                dp.elapsedSec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                progress(dp);
+            }
+        }
+        glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
+        const float* ptr[6] = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
+        bool mapOk = true;
+        for (int b = 0; b < 6; ++b) {
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, ids[b]);
+            ptr[b] = static_cast<const float*>(
+                glMapBufferRange(GL_SHADER_STORAGE_BUFFER, 0, stripBytes, GL_MAP_READ_BIT));
+            if (!ptr[b]) { err = "GLES drizzle glMapBufferRange failed"; mapOk = false; break; }
+        }
+        if (mapOk) {
+            normalizeDrizzleStrip(outW, outH, y0, stripH, ptr[0], ptr[1], ptr[2], ptr[3], ptr[4], ptr[5],
+                                  out, hR, hG, hB, wsR, wsG, wsB);
+        }
+        for (int b = 0; b < 6; ++b) {
+            if (!ptr[b]) continue;
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, ids[b]);
+            glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+        }
+        if (!mapOk) { cleanup(); return false; }
     }
-    if (mapOk) {
-        finalizeDrizzlePlanes(outW, outH, ptr[0], ptr[1], ptr[2], ptr[3], ptr[4], ptr[5], out);
-        out.stats.frames = nFrames;
-        out.backend = "gles-drizzle";
-    }
-    for (int b = 0; b < 6; ++b) {
-        if (!ptr[b]) continue;
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, ids[b]);
-        glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
-    }
+    finalizeDrizzleOutput(outW, outH, out, hR, hG, hB, wsR, wsG, wsB);
+    out.stats.frames = nFrames;
+    out.backend = "gles-drizzle";
     cleanup();
-    if (!mapOk) return false;
     (void)info;
     return true;
 }

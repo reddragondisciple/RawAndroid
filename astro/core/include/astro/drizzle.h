@@ -58,6 +58,21 @@ bool stackFramesDrizzleCpu(const std::vector<StackFrame>& frames, int canvasW, i
 void finalizeDrizzlePlanes(int outW, int outH, const float* sumR, const float* sumG, const float* sumB,
                            const float* wR, const float* wG, const float* wB, DrizzleResult& out);
 
+// Strip-based accumulation support for backends limited by
+// maxStorageBufferRange / GL_MAX_SHADER_STORAGE_BLOCK_SIZE: normalize one
+// horizontal strip of sum/weight planes into out.rgb (allocated on first
+// call) and accumulate hole/weight statistics; call finalizeDrizzleOutput once
+// after all strips to compute fractions and diffuse-fill holes over the full
+// image.
+void normalizeDrizzleStrip(int outW, int outH, int y0, int stripH,
+                           const float* sumR, const float* sumG, const float* sumB,
+                           const float* wR, const float* wG, const float* wB,
+                           DrizzleResult& out, long long& hR, long long& hG, long long& hB,
+                           double& wsR, double& wsG, double& wsB);
+void finalizeDrizzleOutput(int outW, int outH, DrizzleResult& out,
+                           long long hR, long long hG, long long hB,
+                           double wsR, double wsG, double wsB);
+
 // Optional GPU backends (fall back to CPU when unavailable).
 bool stackFramesDrizzleVulkan(const std::vector<StackFrame>& frames, int canvasW, int canvasH,
                               const CfaPattern& cfa, const DrizzleParams& params,

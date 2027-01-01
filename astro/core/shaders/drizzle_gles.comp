@@ -24,6 +24,8 @@ layout(std430, binding = 6) readonly buffer ParamsBuf {
     int py[4];
     float pixfrac;
     int drizzleScale;
+    int rowOffset;
+    int stripRows;
 } P;
 
 const uint INVALID_U16 = 65535u;
@@ -68,9 +70,10 @@ void deposit(int channel, int pxx, int pyy, float u, float v, float sx, float sy
 
 void main() {
     int x = int(gl_GlobalInvocationID.x);
-    int y = int(gl_GlobalInvocationID.y);
-    if (x >= P.canvasW || y >= P.canvasH) return;
-    int idx = y * P.canvasW + x;
+    int ly = int(gl_GlobalInvocationID.y);
+    int y = P.rowOffset + ly;
+    if (x >= P.canvasW || ly >= P.stripRows || y >= P.canvasH) return;
+    int idx = ly * P.canvasW + x;
     float s = float(P.drizzleScale);
     float u = (float(x) + 0.5) / s - 0.5;
     float v = (float(y) + 0.5) / s - 0.5;

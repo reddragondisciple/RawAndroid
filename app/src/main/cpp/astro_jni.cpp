@@ -481,7 +481,13 @@ bool runPipeline(const Session& session, const json& opts, const std::string& ou
                 dp.sigmaClip = 0.0; // GPU drizzle currently weighted mean only
                 if (dzBackend == "vulkan") dzOk = stackFramesDrizzleVulkan(g.frames, W, H, cfa, dp, drizzleOut, se);
                 else dzOk = stackFramesDrizzleGles(g.frames, W, H, cfa, dp, drizzleOut, se);
-                if (!dzOk) { se.clear(); dzOk = stackFramesDrizzleCpu(g.frames, W, H, cfa, dp, drizzleOut, se); }
+                if (!dzOk) {
+                    __android_log_print(ANDROID_LOG_WARN, "AstroEngine",
+                                        "drizzle %s scale %d failed (%s); falling back to CPU",
+                                        dzBackend.c_str(), dp.scale, se.c_str());
+                    se.clear();
+                    dzOk = stackFramesDrizzleCpu(g.frames, W, H, cfa, dp, drizzleOut, se);
+                }
             } else {
                 dzOk = stackFramesDrizzleCpu(g.frames, W, H, cfa, dp, drizzleOut, se);
             }
@@ -491,6 +497,11 @@ bool runPipeline(const Session& session, const json& opts, const std::string& ou
             }
             const double maxHole = std::max({drizzleOut.stats.holeFractionR, drizzleOut.stats.holeFractionG,
                                               drizzleOut.stats.holeFractionB});
+            __android_log_print(ANDROID_LOG_INFO, "AstroEngine",
+                                "drizzle %s scale %d pixfrac %.2f: holes R/G/B %.4f/%.4f/%.4f%% (max %.2f%%)",
+                                drizzleOut.backend.c_str(), dp.scale, dp.pixfrac,
+                                100.0 * drizzleOut.stats.holeFractionR, 100.0 * drizzleOut.stats.holeFractionG,
+                                100.0 * drizzleOut.stats.holeFractionB, 100.0 * maxHole);
             if (maxHole > 0.05) { // insufficient dithering (e.g. few lights): fallback to CFA bicubic stack
                 useDrizzle = false;
                 if (!stackFrames(g.frames, W, H, cfa, sp, g.sresult, se, [&](const StackProgress& p) {
